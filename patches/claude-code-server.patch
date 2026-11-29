@@ -4070,10 +4070,10 @@ index 0000000000..f80f375fcb
 +  });
 +});
 diff --git a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-index 2e27085d0d..b378f49388 100644
+index 2446498542..07a5e351e4 100644
 --- a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
 +++ b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-@@ -360,7 +360,7 @@ export class ServerToolTransport implements ToolTransport {
+@@ -395,7 +395,7 @@ export class ServerToolTransport implements ToolTransport {
              }),
            {
              isInterrupted: () => isOperationInterrupted(this.ctx),
@@ -5120,10 +5120,10 @@ index 57916dac87..b0e5bfaff4 100644
        // that init here, after the step claim and before anything is published.
        let deferredInitContext: AgentRuntimeContext | undefined;
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts
-index 069074da20..06532960b0 100644
+index c2501812f3..6f24903f94 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts
-@@ -674,6 +674,11 @@ export class AgentRuntimeService {
+@@ -680,6 +680,11 @@ export class AgentRuntimeService {
      return createAgentRuntime(this.context, ...args);
    }
  
@@ -5185,7 +5185,7 @@ index 20d727ac4c..2185cb9c12 100644
      if (['done', 'error', 'interrupted', 'abandoned'].includes(operation.status)) return true;
  
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts
-index 842feac8d1..a4ba58eaf5 100644
+index 4ab5fff2ae..d9b9da9036 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts
 @@ -1,5 +1,6 @@
@@ -5195,7 +5195,7 @@ index 842feac8d1..a4ba58eaf5 100644
  
  import { type OperationCreationParams } from '../types';
  
-@@ -87,6 +88,7 @@ export const buildPreInitState = (
+@@ -88,6 +89,7 @@ export const buildPreInitState = (
      // right after creation once the dispatcher has serialized them.
      host: {
        ...(artboardWorksAccepted === true && { acceptsArtboardWorks: true }),
@@ -5655,7 +5655,7 @@ index f2bdd08615..dd78e542c4 100644
    const { discovery, initialContext, prep } = await traceSendStage('operation_init', () =>
      runOperationInit(
 diff --git a/apps/server/src/services/aiAgent/pipeline/execTurn.ts b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
-index 94e9455fab..62465ab9f5 100644
+index 25ec67f351..0d1e9313e3 100644
 --- a/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 @@ -23,6 +23,10 @@ import type { AgentConfigWithId } from '@/server/services/agent';
@@ -5669,7 +5669,7 @@ index 94e9455fab..62465ab9f5 100644
  import type { ComposioService } from '@/server/services/composio';
  import { DocumentService } from '@/server/services/document';
  import type { MarketService } from '@/server/services/market';
-@@ -342,6 +346,8 @@ export const execAgentTurn = async (
+@@ -350,6 +354,8 @@ export const execAgentTurn = async (
      userId: deps.userId,
    });
  
@@ -5678,7 +5678,7 @@ index 94e9455fab..62465ab9f5 100644
    let resumeParentMessage: Awaited<ReturnType<MessageModel['findById']>>;
  
    // `resumeApproval` implies the same "load parent message + skip user
-@@ -554,6 +560,17 @@ export const execAgentTurn = async (
+@@ -562,6 +568,17 @@ export const execAgentTurn = async (
      topicId,
    } = turn;
  
@@ -5696,7 +5696,7 @@ index 94e9455fab..62465ab9f5 100644
    // Shared context for the extracted execAgent pipeline stages
    // (`pipeline/*`). Built after the turn rows exist so every stage sees the
    // persisted anchors; `agentConfig` stays the same mutable object so stage
-@@ -744,7 +761,7 @@ export const execAgentTurn = async (
+@@ -752,7 +769,7 @@ export const execAgentTurn = async (
      approvalOwnerAssistantId,
      approvedToolEntries,
      attachedFileIds,
@@ -5705,7 +5705,7 @@ index 94e9455fab..62465ab9f5 100644
      disableSelfFeedbackIntentTool: params.disableSelfFeedbackIntentTool,
      disableTools: params.disableTools,
      ephemeralUserMessage,
-@@ -757,15 +774,15 @@ export const execAgentTurn = async (
+@@ -765,15 +782,15 @@ export const execAgentTurn = async (
      functionTools,
      globalMemoryEnabled,
      hasMentionedAgents,
@@ -5725,7 +5725,7 @@ index 94e9455fab..62465ab9f5 100644
      resumeApproval,
      resumeApprovalPlugin,
      resumeApprovals,
-@@ -775,7 +792,7 @@ export const execAgentTurn = async (
+@@ -783,7 +800,7 @@ export const execAgentTurn = async (
      runAttachments,
      selectedSkillIds,
      selectedToolIds,
@@ -5734,7 +5734,7 @@ index 94e9455fab..62465ab9f5 100644
      viewedGoal: appContext?.viewedGoal,
    });
  
-@@ -866,7 +883,7 @@ export const execAgentTurn = async (
+@@ -874,7 +891,7 @@ export const execAgentTurn = async (
  
    // 19. Create the operation via AgentRuntimeService, persist the reconnect
    // marker, and mint the gateway token (see `pipeline/startOperation`).
@@ -5743,7 +5743,7 @@ index 94e9455fab..62465ab9f5 100644
      startOperation(
        {
          agentRuntimeService: deps.agentRuntimeService,
-@@ -886,7 +903,7 @@ export const execAgentTurn = async (
+@@ -894,7 +911,7 @@ export const execAgentTurn = async (
          approvalSourceOperationId,
          approvalSourceToolMessageIds,
          autoSkillIds,
@@ -5752,7 +5752,7 @@ index 94e9455fab..62465ab9f5 100644
          onOperationCreated,
          markTopicRunning: params.markTopicRunning,
          // From here the run's completion releases the slot and settles the
-@@ -929,5 +946,33 @@ export const execAgentTurn = async (
+@@ -938,5 +955,33 @@ export const execAgentTurn = async (
        },
      ),
    );
@@ -5788,10 +5788,10 @@ index 94e9455fab..62465ab9f5 100644
 +  return result;
  };
 diff --git a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
-index efc37f8643..51aeff514a 100644
+index 943d1d2ebd..072c7d0d22 100644
 --- a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
-@@ -642,14 +642,21 @@ export const prepareOperation = async (
+@@ -644,14 +644,21 @@ export const prepareOperation = async (
    // gates. manifestMap is intentionally broader for discovery and must not
    // by itself authorize a tool in chat/custom mode or without function calls.
    const historicalActivatedToolIds = extractActivatedToolIdsFromMessages(allMessages) ?? [];
@@ -5889,10 +5889,10 @@ index 0000000000..4571eaf378
 +  });
 +});
 diff --git a/apps/server/src/services/aiAgent/pipeline/turnSetup.ts b/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
-index 85e87d3a8a..796d597a10 100644
+index a22b7d93b0..767c430a53 100644
 --- a/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
-@@ -32,6 +32,7 @@ import { resolveModelExtendParamsForUser } from '@/server/modules/AgentRuntime/a
+@@ -31,6 +31,7 @@ import { resolveModelExtendParamsForUser } from '@/server/modules/AgentRuntime/a
  import type { AgentConfigWithId } from '@/server/services/agent';
  import { enqueueAgentSignalSourceEvent } from '@/server/services/agentSignal';
  import { shouldSuppressSignal } from '@/server/services/agentSignal/suppressSignal';
@@ -5973,7 +5973,7 @@ index 85e87d3a8a..796d597a10 100644
        // Effort and speed pins live in metadata and are independent of the model
        // pin (a runtime without a model selector can still pin them). They belong
        // to the topic's own agent for the same reason as the model pin.
-@@ -856,6 +861,7 @@ export const setupTurn = async (
+@@ -854,6 +859,7 @@ export const setupTurn = async (
        // A project-directory topic already routed to its directory's device above.
        if (
          !requestedDeviceId &&
@@ -5981,7 +5981,7 @@ index 85e87d3a8a..796d597a10 100644
          !existingTopic?.projectWorkingDirectoryId &&
          topicPinnedDeviceId &&
          !isFixedExecutionTargetSelection &&
-@@ -919,6 +925,16 @@ export const setupTurn = async (
+@@ -920,6 +926,16 @@ export const setupTurn = async (
    // chat) and stops the device list from leaking into the LLM context.
    const { canUseDevice, reason: deviceAccessReason } = resolveDeviceAccessPolicy({
      botContext,
@@ -5998,7 +5998,7 @@ index 85e87d3a8a..796d597a10 100644
      shareVisitor: shareGate ? { canUseDevice: shareGate.canUseDevice } : undefined,
    });
    log(
-@@ -932,7 +948,8 @@ export const setupTurn = async (
+@@ -933,7 +949,8 @@ export const setupTurn = async (
    // the UI), fall back to the legacy `model` field for backwards compatibility
    // (shared with the inbox write guard via `isHeterogeneousAgentModelId`).
    const heteroProviderType = agentConfig.agencyConfig?.heterogeneousProvider?.type;
@@ -8933,10 +8933,10 @@ index 0000000000..33e814a6f5
 +};
 diff --git a/apps/server/src/services/claudeCode/prepareClaim.ts b/apps/server/src/services/claudeCode/prepareClaim.ts
 new file mode 100644
-index 0000000000..835595530c
+index 0000000000..ab38e923b1
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/prepareClaim.ts
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,291 @@
 +import type { AgentState } from '@lobechat/agent-runtime';
 +import type { AgentRunInitRequest } from '@lobechat/types';
 +import { isDeviceOnlyMcpEndpoint } from '@lobechat/utils/mcpEndpoint';
@@ -8963,6 +8963,7 @@ index 0000000000..835595530c
 +import { assertClaudeCodeAvailable, type ClaudeCodeTurnOverrides } from './enqueue';
 +import { loadClaudeCodeClaimHistory } from './loadClaimHistory';
 +import { prepareClaudeCodeContext } from './prepareContext';
++import { CLAUDE_CODE_EFFORT_LEVELS } from './runtimeState';
 +
 +type ClaimedRun = NonNullable<Awaited<ReturnType<ClaudeCodeModel['getRun']>>>;
 +
@@ -9188,11 +9189,12 @@ index 0000000000..835595530c
 +  );
 +  // The same per-model reasoning setting the composer saves for API models. Read at claim
 +  // time, like the rest of the context, so a change made while queued still applies.
-+  const { opus47Effort: effort } =
++  const { reasoningEffort } =
 +    (await new AiModelModel(db, userId, workspaceId).getModelReasoningConfig(
 +      freshState.modelRuntimeConfig!.model,
 +      'claude-code',
 +    )) ?? {};
++  const effort = CLAUDE_CODE_EFFORT_LEVELS.find((level) => level === reasoningEffort);
 +  const prepared = prepareClaudeCodeContext({
 +    context,
 +    effort,
@@ -9988,7 +9990,7 @@ index 0000000000..bf21a99c48
 +  });
 diff --git a/apps/server/src/services/claudeCode/runtimeState.test.ts b/apps/server/src/services/claudeCode/runtimeState.test.ts
 new file mode 100644
-index 0000000000..c8f035119e
+index 0000000000..3ac614c5db
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/runtimeState.test.ts
 @@ -0,0 +1,87 @@
@@ -10026,7 +10028,7 @@ index 0000000000..c8f035119e
 +    expect(result.enabledAiModels[0]).toMatchObject({
 +      id: 'default',
 +      providerId: 'claude-code',
-+      settings: { extendParams: ['opus47Effort'] },
++      settings: { reasoningEffort: { levels: ['low', 'medium', 'high', 'xhigh', 'max'] } },
 +      type: 'chat',
 +    });
 +  });
@@ -10081,10 +10083,10 @@ index 0000000000..c8f035119e
 +});
 diff --git a/apps/server/src/services/claudeCode/runtimeState.ts b/apps/server/src/services/claudeCode/runtimeState.ts
 new file mode 100644
-index 0000000000..ac3ca70371
+index 0000000000..d2e14e7973
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/runtimeState.ts
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,99 @@
 +import { ModelProvider } from 'model-bank/modelProvider';
 +import { DEFAULT_MODEL_PROVIDER_LIST } from 'model-bank/modelProviders';
 +import { claudeCodeProvider } from 'model-bank/modelProviders/claude-code';
@@ -10096,6 +10098,9 @@ index 0000000000..ac3ca70371
 +} from '@/types/aiProvider';
 +
 +import type { getClaudeCodeStatus } from './status';
++
++/** Effort levels the Claude Code CLI accepts, shown as the worker models' reasoning control. */
++export const CLAUDE_CODE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 +
 +const PROVIDER_NAME = claudeCodeProvider.name;
 +
@@ -10173,7 +10178,7 @@ index 0000000000..ac3ca70371
 +        enabled: true,
 +        id,
 +        providerId: ModelProvider.ClaudeCode,
-+        settings: { extendParams: ['opus47Effort' as const] },
++        settings: { reasoningEffort: { levels: [...CLAUDE_CODE_EFFORT_LEVELS] } },
 +        type: 'chat' as const,
 +      })),
 +    ],
@@ -11128,10 +11133,10 @@ index cf4139feaa..a2c15c0792 100644
        } satisfies FlowControl,
        headers: options?.extraHeaders,
 diff --git a/docs/development/database-schema.dbml b/docs/development/database-schema.dbml
-index 451d532a07..e5a27ac934 100644
+index 26e5d6b01a..a0d43275f3 100644
 --- a/docs/development/database-schema.dbml
 +++ b/docs/development/database-schema.dbml
-@@ -1953,6 +1953,87 @@ table chat_groups_agents {
+@@ -1954,6 +1954,87 @@ table chat_groups_agents {
    }
  }
  
@@ -11220,10 +11225,10 @@ index 451d532a07..e5a27ac934 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index 9bc79c233b..93c93bb693 100644
+index 1746f67ada..fa64421075 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
-@@ -151,6 +151,31 @@
+@@ -152,6 +152,31 @@
    "claudeCodeInstallGuide.menuNotification.title": "Claude Code CLI not found",
    "claudeCodeInstallGuide.reason": "LobeHub could not start Claude Code: {{message}}",
    "claudeCodeInstallGuide.title": "Install Claude Code CLI",
@@ -11268,10 +11273,10 @@ index a114aa6644..bbd62ccfbb 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index c6bf33930d..38df1b306f 100644
+index 4a979955ae..c7245914fd 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
-@@ -151,6 +151,31 @@
+@@ -152,6 +152,31 @@
    "claudeCodeInstallGuide.menuNotification.title": "未找到 Claude Code CLI",
    "claudeCodeInstallGuide.reason": "LobeHub 无法启动 Claude Code：{{message}}",
    "claudeCodeInstallGuide.title": "安装 Claude Code CLI",
@@ -11431,7 +11436,7 @@ index d9cd3ae07e..f991e18674 100644
      state: AgentState,
    ): Promise<[ChatToolPayload[], ChatToolPayload[]]> {
 diff --git a/packages/agent-runtime/src/types/state.ts b/packages/agent-runtime/src/types/state.ts
-index 481b7819ed..2bab110dd9 100644
+index 2ab92a037c..dbc83c4cb3 100644
 --- a/packages/agent-runtime/src/types/state.ts
 +++ b/packages/agent-runtime/src/types/state.ts
 @@ -18,6 +18,7 @@ import type {
@@ -11441,8 +11446,8 @@ index 481b7819ed..2bab110dd9 100644
 +  AssistantRuntimeBackend,
    ChatToolPayload,
    ChatTopicBotContext,
-   EvalConnectorSnapshots,
-@@ -222,6 +223,8 @@ export interface AgentRunHostEnvelope {
+   ContextReplayExecutionBinding,
+@@ -224,6 +225,8 @@ export interface AgentRunHostEnvelope {
    llmExecutor?: AgentRunLlmExecutor;
    /** Queue retry policy for step scheduling. */
    queue?: { retries?: number; retryDelay?: string };
@@ -14534,10 +14539,10 @@ index 0000000000..cae9dfd0a0
 +  return prepared;
 +};
 diff --git a/packages/heterogeneous-agents/src/protocol/index.ts b/packages/heterogeneous-agents/src/protocol/index.ts
-index 2003a1ea0d..3141be48c4 100644
+index e23ea5339a..8801abbcf9 100644
 --- a/packages/heterogeneous-agents/src/protocol/index.ts
 +++ b/packages/heterogeneous-agents/src/protocol/index.ts
-@@ -34,6 +34,15 @@ export {
+@@ -29,6 +29,15 @@ export {
    type HeterogeneousPromptEngineInput,
    type HeterogeneousPromptImage,
  } from './promptEngine';
@@ -15318,7 +15323,7 @@ index fc7bbbe0c2..88645b5f36 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index 1c2ce42a0d..c9ce5ff700 100644
+index de886e1dc4..34bcdfa4b9 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
 @@ -6,6 +6,35 @@ export default {
@@ -15358,7 +15363,7 @@ index 1c2ce42a0d..c9ce5ff700 100644
    'sharePage.app.help': 'Trouble opening the app?',
    'sharePage.app.helpDescription':
 diff --git a/packages/model-bank/package.json b/packages/model-bank/package.json
-index bc7bb3b0c5..f2b18a7bee 100644
+index afa88a4044..3d59acf533 100644
 --- a/packages/model-bank/package.json
 +++ b/packages/model-bank/package.json
 @@ -12,6 +12,7 @@
@@ -15381,7 +15386,7 @@ index 0000000000..fb42e43ab4
 +// still resolve this backend while it is disabled, without advertising API models.
 +export const claudeCodeModels: AiFullModelCard[] = [];
 diff --git a/packages/model-bank/src/aiModels/index.ts b/packages/model-bank/src/aiModels/index.ts
-index f70a888a4a..6770016b64 100644
+index 642aaad6e1..ebade9c53d 100644
 --- a/packages/model-bank/src/aiModels/index.ts
 +++ b/packages/model-bank/src/aiModels/index.ts
 @@ -16,6 +16,7 @@ import { default as bedrock } from './bedrock';
@@ -15400,7 +15405,7 @@ index f70a888a4a..6770016b64 100644
    cloudflare,
    cohere,
    cometapi,
-@@ -256,6 +258,7 @@ export { default as bedrock } from './bedrock';
+@@ -276,6 +278,7 @@ export { default as bedrock } from './bedrock';
  export { default as bfl } from './bfl';
  export { default as cerebras } from './cerebras';
  export { default as chatgpt } from './chatGPT';
@@ -15759,7 +15764,7 @@ index 89dd5d0bed..d860743cbb 100644
  export * from './creds';
  export * from './dashboard';
 diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
-index 87ccde3b43..89cfe02209 100644
+index 48b76d18c4..bab4a23e67 100644
 --- a/pnpm-workspace.yaml
 +++ b/pnpm-workspace.yaml
 @@ -24,6 +24,7 @@ packages:
@@ -15792,19 +15797,19 @@ index 098239c752..1de2c63d93 100644
                value={{ model: merged.model, provider: merged.provider ?? undefined }}
                onChange={handleModelChange}
 diff --git a/src/features/ChatInput/ActionBar/Model/index.tsx b/src/features/ChatInput/ActionBar/Model/index.tsx
-index 5544a5f1bd..47454762aa 100644
+index e531d4ea84..362e544609 100644
 --- a/src/features/ChatInput/ActionBar/Model/index.tsx
 +++ b/src/features/ChatInput/ActionBar/Model/index.tsx
-@@ -6,6 +6,8 @@ import { AGENT_SHARE_ALLOWED_PROVIDERS } from '@/business/agent-share';
- import { useAgentShareSupported } from '@/business/client/useAgentShareSupported';
+@@ -8,6 +8,8 @@ import { useAgentShareSupported } from '@/business/client/useAgentShareSupported
  import { SkeletonBar } from '@/components/Skeleton';
  import ModelSwitchPanel from '@/features/ModelSwitchPanel';
+ import { resolveModelDisabledReason } from '@/features/ModelSwitchPanel/utils';
 +import { claudeCodeAvailabilityNotice } from '@/hooks/claudeCodeModels';
 +import { useClaudeCodeModels } from '@/hooks/useClaudeCodeModels';
  import { useEnabledChatModels } from '@/hooks/useEnabledChatModels';
  import { useAgentStore } from '@/store/agent';
  import { agentByIdSelectors } from '@/store/agent/selectors';
-@@ -39,20 +41,37 @@ const ModelSwitch = memo(() => {
+@@ -41,20 +43,37 @@ const ModelSwitch = memo(() => {
      agentByIdSelectors.isAgentShareModelRestrictionExemptById(agentId),
    );
    const chatModels = useEnabledChatModels();
@@ -15846,8 +15851,8 @@ index 5544a5f1bd..47454762aa 100644
 +    enabledModel?.displayName ||
 +    model;
    const lockTooltip = useModelLockTooltip(displayName, selectionLockReason);
-   // Reasoning effort rides along with the model trigger instead of claiming a
-   // second action slot. Like the model, it pins to the composer's topic when
+   // The selected model may be one the viewer can no longer run (e.g. a workspace admin
+   // lowered their tier): the chip says why, the way the panel row does.
 diff --git a/src/features/ChatInput/ActionBar/Model/useTopicModelSwitch.test.ts b/src/features/ChatInput/ActionBar/Model/useTopicModelSwitch.test.ts
 index 9fe16bb673..6888d9ec2f 100644
 --- a/src/features/ChatInput/ActionBar/Model/useTopicModelSwitch.test.ts
@@ -16684,7 +16689,7 @@ index 20e0331c23..65d98a2184 100644
 +    : createElement(LobeProviderCombine, props),
 +);
 diff --git a/src/libs/swr/keys.ts b/src/libs/swr/keys.ts
-index 71d779ab7b..c2506a4a7d 100644
+index 7baee8b783..6b917f5588 100644
 --- a/src/libs/swr/keys.ts
 +++ b/src/libs/swr/keys.ts
 @@ -60,6 +60,10 @@ export const channelKeys = {
@@ -16829,7 +16834,7 @@ index 0000000000..ec481481bb
 +
 +export const claudeCodeService = new ClaudeCodeService();
 diff --git a/src/store/aiInfra/slices/aiModel/selectors.test.ts b/src/store/aiInfra/slices/aiModel/selectors.test.ts
-index afe2f6ca55..22a2774ff9 100644
+index 4e30fb77ff..6b62a0a85c 100644
 --- a/src/store/aiInfra/slices/aiModel/selectors.test.ts
 +++ b/src/store/aiInfra/slices/aiModel/selectors.test.ts
 @@ -207,6 +207,18 @@ describe('aiModelSelectors', () => {
@@ -16852,10 +16857,10 @@ index afe2f6ca55..22a2774ff9 100644
        expect(aiModelSelectors.isModelSupportToolUse('model1', 'provider1')(mockState)).toBe(true);
        expect(aiModelSelectors.isModelSupportToolUse('model4', 'provider2')(mockState)).toBe(false);
 diff --git a/src/store/aiInfra/slices/aiModel/selectors.ts b/src/store/aiInfra/slices/aiModel/selectors.ts
-index 81dc0b7818..7f696f73bd 100644
+index 55bbf10efe..c6316702a0 100644
 --- a/src/store/aiInfra/slices/aiModel/selectors.ts
 +++ b/src/store/aiInfra/slices/aiModel/selectors.ts
-@@ -68,18 +68,23 @@ const getEnabledModelById = (id: string, provider: string) => (s: AIProviderStor
+@@ -64,18 +64,23 @@ const getEnabledModelById = (id: string, provider: string) => (s: AIProviderStor
    s.enabledAiModels?.find((i) => i.id === id && (provider ? provider === i.providerId : true));
  
  const isModelSupportToolUse = (id: string, provider: string) => (s: AIProviderStoreState) => {
@@ -17231,7 +17236,7 @@ index f92a1f393b..0fadef7aae 100644
      // A cold/GC'd run still uses the card's captured context, never the active tab.
      const operationAlive = !!operation;
 diff --git a/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts b/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts
-index 716747de31..65eaf828bc 100644
+index 2d3bf9ca17..46889d2874 100644
 --- a/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts
 +++ b/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts
 @@ -64,6 +64,7 @@ import {
@@ -17242,8 +17247,21 @@ index 716747de31..65eaf828bc 100644
  import { buildRunLifecycle } from '@/store/chat/slices/agentRun/actions/lifecycle/buildRunLifecycle';
  import {
    drainQueuedTurn,
-@@ -453,15 +454,13 @@ export class ConversationLifecycleActionImpl {
-     const { newTopicProject, stagedDirectory, stagedProjectId } = projectRun;
+@@ -435,10 +436,11 @@ export class ConversationLifecycleActionImpl {
+     let { agencyConfig } = topicBinding;
+     const isGatewayMode =
+       this.#get().isGatewayModeEnabled(agentId) || pageConversationNeedsGateway(context);
++    const boundTopic = topicSelectors.getTopicById(context.topicId ?? '')(this.#get()); // none: no id
+     const pendingDirectory = this.#get().pendingNewTopicDirectory;
+     const projectRun = await resolveSendProjectRun({
+       agencyConfig,
+-      boundTopic: topicSelectors.getTopicById(context.topicId ?? '')(this.#get()), // none: no id
++      boundTopic,
+       context,
+       directMentionRoute: !!directMentionRoute && !(agentId === ownerAgentId && firstSendWorktree),
+       isGatewayMode,
+@@ -451,15 +453,13 @@ export class ConversationLifecycleActionImpl {
+     const { inheritedTopic, newTopicProject, stagedDirectory, stagedProjectId } = projectRun;
      if (stagedDirectory) consumePendingTopicRepos(ownerAgentId); // a cloud repo pick conflicts
  
 -    // Legacy agents may only carry `model: '<cli-type>'`. Keep gateway routing
@@ -17265,7 +17283,7 @@ index 716747de31..65eaf828bc 100644
      const runtimeType = selectRuntimeType({
        boundDeviceId: agencyConfig?.boundDeviceId,
        executionTarget: agencyConfig?.executionTarget,
-@@ -472,6 +471,7 @@ export class ConversationLifecycleActionImpl {
+@@ -470,6 +470,7 @@ export class ConversationLifecycleActionImpl {
        // started server-side via runTask) pass `forceRuntime` to override
        // the agent's local/cloud preference.
        parentRuntime: forceRuntime,
@@ -17274,7 +17292,7 @@ index 716747de31..65eaf828bc 100644
      });
  
 diff --git a/src/store/chat/slices/agentRun/actions/entries/gatewayResume.ts b/src/store/chat/slices/agentRun/actions/entries/gatewayResume.ts
-index f7f470ad79..4394a9b81d 100644
+index f02e8ca53e..7be231b234 100644
 --- a/src/store/chat/slices/agentRun/actions/entries/gatewayResume.ts
 +++ b/src/store/chat/slices/agentRun/actions/entries/gatewayResume.ts
 @@ -20,6 +20,7 @@ import { useUserStore } from '@/store/user';
@@ -17285,8 +17303,8 @@ index f7f470ad79..4394a9b81d 100644
  
  /** A persisted server source survives reloads and changes to the agent's execution target. */
  export const shouldUseGatewayResume = async (
-@@ -94,17 +95,19 @@ export const shouldUseConfiguredGatewayResume = async (
-     { isHetero: isHeterogeneousAgentModelId(agentConfig?.model) },
+@@ -93,17 +94,19 @@ export const shouldUseConfiguredGatewayResume = async (
+     getElectronStoreState().gatewayDeviceInfo?.deviceId,
    );
    const isGatewayMode = get().isGatewayModeEnabled(agentId);
 -  const heterogeneousProvider =
