@@ -4088,10 +4088,10 @@ index 0000000000..f80f375fcb
 +  });
 +});
 diff --git a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-index a7b3ffef2c..42da322ec7 100644
+index 7bb12ccc0e..ca06a7ea13 100644
 --- a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
 +++ b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-@@ -402,7 +402,7 @@ export class ServerToolTransport implements ToolTransport {
+@@ -404,7 +404,7 @@ export class ServerToolTransport implements ToolTransport {
              }),
            {
              isInterrupted: () => isOperationInterrupted(this.ctx),
@@ -5077,12 +5077,12 @@ index 0000000000..8564e591de
 +  }),
 +});
 diff --git a/apps/server/src/routers/lambda/index.ts b/apps/server/src/routers/lambda/index.ts
-index 199a91d5dd..7d03a691d5 100644
+index e3f2fbfd1c..adb9361c1c 100644
 --- a/apps/server/src/routers/lambda/index.ts
 +++ b/apps/server/src/routers/lambda/index.ts
-@@ -58,6 +58,7 @@ import { canvasRouter } from './canvas';
+@@ -58,6 +58,7 @@ import { briefRouter } from './brief';
+ import { canvasRouter } from './canvas';
  import { changelogRouter } from './changelog';
- import { channelRouter } from './channel';
  import { chunkRouter } from './chunk';
 +import { claudeCodeRouter } from './claudeCode';
  import { comfyuiRouter } from './comfyui';
@@ -5124,10 +5124,10 @@ index 47c5cb7b06..1d412a7652 100644
          ? deriveAgentInterventionQueueDeduplicationId(operationId, initialStepCount)
          : undefined;
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
-index f147889996..49411fdbd2 100644
+index 2a9cce54dd..baa3be52bd 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
-@@ -234,6 +234,10 @@ export async function executeStep(
+@@ -238,6 +238,10 @@ export async function executeStep(
        }
        stopRunSlotLease = startRunSlotLease(deps.userId, agentState);
  
@@ -5204,7 +5204,7 @@ index ee4ccea2b6..064d5bf0af 100644
      if (['done', 'error', 'interrupted', 'abandoned'].includes(operation.status)) return true;
  
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts
-index bd2c900129..7f48498678 100644
+index cf2041c5c2..a07d7750f9 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts
 @@ -1,5 +1,6 @@
@@ -5214,7 +5214,7 @@ index bd2c900129..7f48498678 100644
  
  import { type OperationCreationParams } from '../types';
  
-@@ -93,6 +94,7 @@ export const buildPreInitState = (
+@@ -94,6 +95,7 @@ export const buildPreInitState = (
      // right after creation once the dispatcher has serialized them.
      host: {
        ...(artboardWorksAccepted === true && { acceptsArtboardWorks: true }),
@@ -5223,10 +5223,10 @@ index bd2c900129..7f48498678 100644
        ...(params.clientProtocol === 2 && { clientProtocol: 2 as const }),
        ...(params.includeFinalState === true && { includeFinalState: true }),
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts
-index b3cfe3b069..efb84c4d4a 100644
+index 247b9ac870..c9b1583ef8 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts
-@@ -400,7 +400,7 @@ export async function createAgentRuntime(
+@@ -403,7 +403,7 @@ export async function createAgentRuntime(
      executors: withGraphSteerReopen(createRuntimeExecutors(executorContext), operationId),
    });
  
@@ -5674,7 +5674,7 @@ index f2bdd08615..dd78e542c4 100644
    const { discovery, initialContext, prep } = await traceSendStage('operation_init', () =>
      runOperationInit(
 diff --git a/apps/server/src/services/aiAgent/pipeline/execTurn.ts b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
-index 17795f3ee6..c5b8425d0e 100644
+index 9a609724b0..041e635a9f 100644
 --- a/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 @@ -23,6 +23,10 @@ import type { AgentConfigWithId } from '@/server/services/agent';
@@ -5688,7 +5688,7 @@ index 17795f3ee6..c5b8425d0e 100644
  import type { ComposioService } from '@/server/services/composio';
  import { DocumentService } from '@/server/services/document';
  import { approvedCredentialReferences } from '@/server/services/managedDeviceCredential/approval';
-@@ -355,6 +359,8 @@ export const execAgentTurn = async (
+@@ -356,6 +360,8 @@ export const execAgentTurn = async (
      userId: deps.userId,
    });
  
@@ -5697,7 +5697,7 @@ index 17795f3ee6..c5b8425d0e 100644
    let resumeParentMessage: Awaited<ReturnType<MessageModel['findById']>>;
  
    // `resumeApproval` implies the same "load parent message + skip user
-@@ -592,6 +598,17 @@ export const execAgentTurn = async (
+@@ -594,6 +600,17 @@ export const execAgentTurn = async (
      topicId,
    } = turn;
  
@@ -5715,7 +5715,7 @@ index 17795f3ee6..c5b8425d0e 100644
    // Shared context for the extracted execAgent pipeline stages
    // (`pipeline/*`). Built after the turn rows exist so every stage sees the
    // persisted anchors; `agentConfig` stays the same mutable object so stage
-@@ -782,7 +799,7 @@ export const execAgentTurn = async (
+@@ -784,7 +801,7 @@ export const execAgentTurn = async (
      approvalOwnerAssistantId,
      approvedToolEntries,
      attachedFileIds,
@@ -5724,7 +5724,7 @@ index 17795f3ee6..c5b8425d0e 100644
      disableSelfFeedbackIntentTool: params.disableSelfFeedbackIntentTool,
      disableTools: params.disableTools,
      ephemeralUserMessage,
-@@ -795,15 +812,15 @@ export const execAgentTurn = async (
+@@ -797,15 +814,15 @@ export const execAgentTurn = async (
      functionTools,
      globalMemoryEnabled,
      hasMentionedAgents,
@@ -5744,7 +5744,7 @@ index 17795f3ee6..c5b8425d0e 100644
      resumeApproval,
      resumeApprovalPlugin,
      resumeApprovals,
-@@ -813,7 +830,7 @@ export const execAgentTurn = async (
+@@ -815,7 +832,7 @@ export const execAgentTurn = async (
      runAttachments,
      selectedSkillIds,
      selectedToolIds,
@@ -5753,7 +5753,7 @@ index 17795f3ee6..c5b8425d0e 100644
      viewedGoal: appContext?.viewedGoal,
    });
  
-@@ -904,7 +921,7 @@ export const execAgentTurn = async (
+@@ -906,7 +923,7 @@ export const execAgentTurn = async (
  
    // 19. Create the operation via AgentRuntimeService, persist the reconnect
    // marker, and mint the gateway token (see `pipeline/startOperation`).
@@ -5762,7 +5762,7 @@ index 17795f3ee6..c5b8425d0e 100644
      startOperation(
        {
          agentRuntimeService: deps.agentRuntimeService,
-@@ -926,7 +943,7 @@ export const execAgentTurn = async (
+@@ -928,7 +945,7 @@ export const execAgentTurn = async (
          approvalSourceOperationId,
          approvalSourceToolMessageIds,
          autoSkillIds,
@@ -5771,7 +5771,7 @@ index 17795f3ee6..c5b8425d0e 100644
          onOperationCreated,
          markTopicRunning: params.markTopicRunning,
          // From here the run's completion releases the slot and settles the
-@@ -972,5 +989,33 @@ export const execAgentTurn = async (
+@@ -975,5 +992,33 @@ export const execAgentTurn = async (
        },
      ),
    );
@@ -5807,7 +5807,7 @@ index 17795f3ee6..c5b8425d0e 100644
 +  return result;
  };
 diff --git a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
-index 6a095e1688..033d6b9294 100644
+index f8aa0fa0d9..7abaad3c1e 100644
 --- a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
 @@ -653,14 +653,21 @@ export const prepareOperation = async (
@@ -11242,10 +11242,10 @@ index 5ccf390cac..140ef97528 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index 423858d303..8e8b65618d 100644
+index 1cd76ed61f..638ef1649a 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
-@@ -152,6 +152,31 @@
+@@ -167,6 +167,31 @@
    "claudeCodeInstallGuide.menuNotification.title": "Claude Code CLI not found",
    "claudeCodeInstallGuide.reason": "LobeHub could not start Claude Code: {{message}}",
    "claudeCodeInstallGuide.title": "Install Claude Code CLI",
@@ -11290,10 +11290,10 @@ index a114aa6644..bbd62ccfbb 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index bc426677ae..2da9da8861 100644
+index a80b2958b7..9dfd9e7b9e 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
-@@ -152,6 +152,31 @@
+@@ -167,6 +167,31 @@
    "claudeCodeInstallGuide.menuNotification.title": "未找到 Claude Code CLI",
    "claudeCodeInstallGuide.reason": "LobeHub 无法启动 Claude Code：{{message}}",
    "claudeCodeInstallGuide.title": "安装 Claude Code CLI",
@@ -11453,7 +11453,7 @@ index aa1fa69024..98ff6a0b13 100644
      state: AgentState,
    ): Promise<[ChatToolPayload[], ChatToolPayload[]]> {
 diff --git a/packages/agent-runtime/src/types/state.ts b/packages/agent-runtime/src/types/state.ts
-index db63ee8d13..04eaaa7e21 100644
+index 6933e6d588..5e5506ee61 100644
 --- a/packages/agent-runtime/src/types/state.ts
 +++ b/packages/agent-runtime/src/types/state.ts
 @@ -18,6 +18,7 @@ import type {
@@ -15398,10 +15398,10 @@ index 3fdc5d46d2..138c34b7ce 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index aea6af5044..0de138082a 100644
+index c25eea8994..e52ae3a5d1 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
-@@ -29,6 +29,35 @@ export default {
+@@ -26,6 +26,35 @@ export default {
    'heteroAgent.antigravityQuota.error':
      'Could not query Antigravity quota. Check the device and try again.',
  
@@ -15523,10 +15523,10 @@ index 0000000000..1dc606a603
 +  url: 'https://code.claude.com/docs/en/authentication',
 +} satisfies ModelProviderCard;
 diff --git a/packages/model-runtime/src/core/protocols/anthropicMessages/generateObject.ts b/packages/model-runtime/src/core/protocols/anthropicMessages/generateObject.ts
-index 763fc8ff85..571108e624 100644
+index eb1a5cee03..e3f438dd36 100644
 --- a/packages/model-runtime/src/core/protocols/anthropicMessages/generateObject.ts
 +++ b/packages/model-runtime/src/core/protocols/anthropicMessages/generateObject.ts
-@@ -8,6 +8,7 @@ import type { GenerateObjectOptions, GenerateObjectPayload } from '../../../type
+@@ -9,6 +9,7 @@ import { systemPromptText as joinSystemPrompts } from '../../../utils/systemProm
  import { buildAnthropicInitialUsage } from '../../usageConverters/anthropic';
  import { withUsageCost } from '../../usageConverters/utils/withUsageCost';
  import { buildAnthropicMessages, buildAnthropicTools } from './messages';
@@ -15534,7 +15534,7 @@ index 763fc8ff85..571108e624 100644
  
  const log = debug('lobe-model-runtime:anthropic:generate-object');
  
-@@ -106,6 +107,10 @@ export const buildAnthropicGenerateObjectRequest = async (
+@@ -103,6 +104,10 @@ export const buildAnthropicGenerateObjectRequest = async (
            ? { strict: schema.strict }
            : {}),
      };
@@ -15819,7 +15819,7 @@ index 0000000000..9a77becfa9
 +  toolCallId: string;
 +}
 diff --git a/packages/types/src/index.ts b/packages/types/src/index.ts
-index 89dd5d0bed..d860743cbb 100644
+index ba24e42758..b422a66e4a 100644
 --- a/packages/types/src/index.ts
 +++ b/packages/types/src/index.ts
 @@ -15,6 +15,7 @@ export * from './aiChat';
@@ -15830,8 +15830,8 @@ index 89dd5d0bed..d860743cbb 100644
  export * from './asyncTask';
  export * from './auth';
  export * from './brief';
-@@ -26,6 +27,7 @@ export * from './channelMessageCard';
- export * from './channelReaction';
+@@ -28,6 +29,7 @@ export * from './channelReaction';
+ export * from './channelReport';
  export * from './chunk';
  export * from './contact';
 +export * from './claudeCode';
@@ -15839,7 +15839,7 @@ index 89dd5d0bed..d860743cbb 100644
  export * from './creds';
  export * from './dashboard';
 diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
-index e5e12c1e49..20605b72f5 100644
+index ecb71ca7d0..7361a72754 100644
 --- a/pnpm-workspace.yaml
 +++ b/pnpm-workspace.yaml
 @@ -24,6 +24,7 @@ packages:
@@ -16779,19 +16779,19 @@ index 7baee8b783..6b917f5588 100644
  export interface MessageListQueryContext {
    agentId?: string | null;
 diff --git a/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx b/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
-index ffa5f3e74f..b5cf41542a 100644
+index 2282172dfb..0492916a75 100644
 --- a/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
 +++ b/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
-@@ -21,6 +21,8 @@ import { buildAgentProfileTabPath } from '@/features/AgentProfileTabs/tabOptions
+@@ -19,6 +19,8 @@ import { FORM_STYLE } from '@/const/layoutTokens';
+ import AgentDriverSelect from '@/features/AgentDriver';
  import ReasoningEffortSelect from '@/features/ModelSelect/ReasoningEffortSelect';
  import ModelSwitchPanel from '@/features/ModelSwitchPanel';
- import { useWorkspaceAwareNavigate } from '@/features/Workspace/useWorkspaceAwareNavigate';
 +import { claudeCodeAvailabilityNotice } from '@/hooks/claudeCodeModels';
 +import { useClaudeCodeModels } from '@/hooks/useClaudeCodeModels';
  import { useEnabledChatModels } from '@/hooks/useEnabledChatModels';
  import { usePermission } from '@/hooks/usePermission';
  import { useAgentStore } from '@/store/agent';
-@@ -41,17 +43,29 @@ const EngineEditor = memo(() => {
+@@ -37,17 +39,29 @@ const EngineEditor = memo(() => {
    const shareModelExempt = useAgentStore(
      agentByIdSelectors.isAgentShareModelRestrictionExemptById(agentId),
    );
@@ -16826,7 +16826,7 @@ index ffa5f3e74f..b5cf41542a 100644
    const heterogeneousProvider = config?.agencyConfig?.heterogeneousProvider;
    const isRemoteHetero =
      isHeterogeneous &&
-@@ -126,7 +140,7 @@ const EngineEditor = memo(() => {
+@@ -109,7 +123,7 @@ const EngineEditor = memo(() => {
                        placement={'bottomRight'}
                        provider={config?.provider}
                        notice={
@@ -16835,7 +16835,7 @@ index ffa5f3e74f..b5cf41542a 100644
                            <Alert
                              showIcon
                              title={t('share.settings.modelRestriction.title', { ns: 'agent' })}
-@@ -135,7 +149,13 @@ const EngineEditor = memo(() => {
+@@ -118,7 +132,13 @@ const EngineEditor = memo(() => {
                                ns: 'agent',
                              })}
                            />
@@ -16850,7 +16850,7 @@ index ffa5f3e74f..b5cf41542a 100644
                        }
                        onModelChange={async (value) => {
                          if (canEdit) await updateAgentConfigById(agentId, value);
-@@ -143,7 +163,7 @@ const EngineEditor = memo(() => {
+@@ -126,7 +146,7 @@ const EngineEditor = memo(() => {
                      >
                        <Button disabled={!canEdit}>
                          <ModelIcon model={config?.model} size={20} />
@@ -17239,7 +17239,7 @@ index 0000000000..dae8e6ac78
 +  return { heterogeneousProvider, runtimeBackend };
 +};
 diff --git a/src/store/chat/slices/agentRun/actions/entries/conversationControl.ts b/src/store/chat/slices/agentRun/actions/entries/conversationControl.ts
-index f92a1f393b..0fadef7aae 100644
+index 9274a3b126..9aa07f4897 100644
 --- a/src/store/chat/slices/agentRun/actions/entries/conversationControl.ts
 +++ b/src/store/chat/slices/agentRun/actions/entries/conversationControl.ts
 @@ -35,6 +35,7 @@ import {
@@ -17287,7 +17287,7 @@ index f92a1f393b..0fadef7aae 100644
    /**
     * Local tool-interaction resumes are continuations of the original request.
     * Preserve the request trigger so downstream chat requests keep the same
-@@ -1691,6 +1662,9 @@ export class ConversationControlActionImpl {
+@@ -1657,6 +1628,9 @@ export class ConversationControlActionImpl {
      // remote callback. The server still authorizes the operation independently.
      const { messageOperationMap } = this.#get();
      const candidateOperationId =
@@ -17297,7 +17297,7 @@ index f92a1f393b..0fadef7aae 100644
        (toolMessage.parentId && messageOperationMap?.[toolMessage.parentId]) ??
        messageOperationMap?.[toolMessageId] ??
        originalIntervention?.operationId;
-@@ -1706,8 +1680,10 @@ export class ConversationControlActionImpl {
+@@ -1672,8 +1646,10 @@ export class ConversationControlActionImpl {
      // Resolve the runtime execution op before choosing IPC vs remote transport.
      // For local CC this is `execHeterogeneousAgent`; for gateway/device runs
      // this is `execServerAgentRuntime`.
