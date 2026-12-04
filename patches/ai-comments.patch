@@ -84,10 +84,10 @@ index 0000000000..d9c8f162d0
 +    }),
 +});
 diff --git a/apps/server/src/routers/lambda/index.ts b/apps/server/src/routers/lambda/index.ts
-index a2ca6f5c0d..fcef0bd0fb 100644
+index 0de301524c..7ecd11cdf4 100644
 --- a/apps/server/src/routers/lambda/index.ts
 +++ b/apps/server/src/routers/lambda/index.ts
-@@ -64,6 +64,7 @@ import { dashboardRouter } from './dashboard';
+@@ -67,6 +67,7 @@ import { dashboardRouter } from './dashboard';
  import { deviceRouter } from './device';
  import { deviceMetricRouter } from './deviceMetric';
  import { documentRouter } from './document';
@@ -95,7 +95,7 @@ index a2ca6f5c0d..fcef0bd0fb 100644
  import { documentCommentRouter } from './documentComment';
  import { documentLikeRouter } from './documentLike';
  import { environmentRouter } from './environment';
-@@ -178,6 +179,7 @@ export const lambdaRouter = router({
+@@ -187,6 +188,7 @@ export const lambdaRouter = router({
    device: deviceRouter,
    deviceMetric: deviceMetricRouter,
    document: documentRouter,
@@ -104,10 +104,10 @@ index a2ca6f5c0d..fcef0bd0fb 100644
    documentLike: documentLikeRouter,
    exporter: exporterRouter,
 diff --git a/locales/en-US/file.json b/locales/en-US/file.json
-index 8d96a06cce..c3d506b2d7 100644
+index ea6a978f1b..85f470a80c 100644
 --- a/locales/en-US/file.json
 +++ b/locales/en-US/file.json
-@@ -287,6 +287,25 @@
+@@ -295,6 +295,25 @@
    "pageEditor.agentUnavailable.noGateway": "The Agent can't edit pages until Gateway Mode is on. Ask your admin to turn it on.",
    "pageEditor.agentUnavailable.sandboxUnconfigured": "The Agent can't edit pages until a sandbox is configured. Ask your admin to set one up.",
    "pageEditor.agentUnavailable.viewDocs": "View docs",
@@ -134,10 +134,10 @@ index 8d96a06cce..c3d506b2d7 100644
    "pageEditor.autoSaveMessage": "Your page is saved automatically. No need to save manually.",
    "pageEditor.charLimit.blockedDescription": "Changes are not saved. Shorten the page or upgrade your plan to keep editing.",
 diff --git a/locales/zh-CN/file.json b/locales/zh-CN/file.json
-index 57dd069f85..3b29606c06 100644
+index 257d0db5cc..f439004f4f 100644
 --- a/locales/zh-CN/file.json
 +++ b/locales/zh-CN/file.json
-@@ -287,6 +287,25 @@
+@@ -295,6 +295,25 @@
    "pageEditor.agentUnavailable.noGateway": "开启 Gateway 模式后，Agent 才能编辑页面。请联系管理员开启。",
    "pageEditor.agentUnavailable.sandboxUnconfigured": "配置沙箱后，Agent 才能编辑页面。请联系管理员配置。",
    "pageEditor.agentUnavailable.viewDocs": "查看文档",
@@ -379,10 +379,10 @@ index 0000000000..1136ff3767
 +export type DocumentAiCommentItem = typeof documentAiComments.$inferSelect;
 +export type NewDocumentAiComment = typeof documentAiComments.$inferInsert;
 diff --git a/packages/locales/src/default/file.ts b/packages/locales/src/default/file.ts
-index 013506ff30..e6b88f4bea 100644
+index 38e549cea7..7b6a16ea80 100644
 --- a/packages/locales/src/default/file.ts
 +++ b/packages/locales/src/default/file.ts
-@@ -336,6 +336,27 @@ export default {
+@@ -348,6 +348,27 @@ export default {
    'pageEditor.charLimit.overDescription':
      'Changes cannot be saved while the page is over the limit. Shorten the page or upgrade your plan.',
    'pageEditor.chooseIcon': 'Choose Icon',
@@ -1805,18 +1805,18 @@ index 0000000000..ac4d980da4
 +
 +export type AICommentsState = ReturnType<typeof useAICommentsState>;
 diff --git a/src/features/PageEditor/Header/index.tsx b/src/features/PageEditor/Header/index.tsx
-index 7f500467d6..f9b6a9718b 100644
+index 43a335b317..1ba156d90e 100644
 --- a/src/features/PageEditor/Header/index.tsx
 +++ b/src/features/PageEditor/Header/index.tsx
-@@ -29,6 +29,7 @@ import ToggleRightPanelButton from '@/features/RightPanel/ToggleRightPanelButton
- import { usePermission } from '@/hooks/usePermission';
+@@ -30,6 +30,7 @@ import { usePermission } from '@/hooks/usePermission';
  import { useHeaderActionSize } from '@/styles/density';
+ import { isMobileSurface } from '@/utils/mobileSurface';
  
 +import { useAIComments } from '../AIComments/context';
  import { useDocumentComments } from '../DocumentComments/context';
  import EditingIndicator from '../EditingIndicator';
  import { useIsHtmlPage } from '../HtmlPageBody';
-@@ -70,6 +71,9 @@ const Header = memo(() => {
+@@ -73,6 +74,9 @@ const Header = memo(() => {
    // Comments exist only for workspace documents with a comments panel to show
    // them in; the provider is absent otherwise.
    const comments = useDocumentComments();
@@ -1826,7 +1826,7 @@ index 7f500467d6..f9b6a9718b 100644
    const [isCommentsPanelOpen, setCommentsPanelOpen] = usePageEditorStore((s) => [
      s.commentsPanelOpen,
      s.setCommentsPanelOpen,
-@@ -133,23 +137,23 @@ const Header = memo(() => {
+@@ -142,23 +146,23 @@ const Header = memo(() => {
            >
              <ActionIcon icon={MoreHorizontal} size={headerActionSize} />
            </DropdownMenu>
@@ -1857,7 +1857,7 @@ index 7f500467d6..f9b6a9718b 100644
                  />
                )}
 diff --git a/src/features/PageEditor/PageEditor.tsx b/src/features/PageEditor/PageEditor.tsx
-index 8aa47a64ee..c13852a459 100644
+index ebcfe1abc4..dd183a238b 100644
 --- a/src/features/PageEditor/PageEditor.tsx
 +++ b/src/features/PageEditor/PageEditor.tsx
 @@ -5,6 +5,7 @@ import { cssVar, Flexbox } from '@lobehub/ui';
@@ -1868,8 +1868,8 @@ index 8aa47a64ee..c13852a459 100644
  import type { ComposerTarget } from '@/features/Conversation/types';
  import CharLimitBanner from '@/features/EditorCanvas/CharLimitBanner';
  import DiffAllToolbar from '@/features/EditorCanvas/DiffAllToolbar';
-@@ -15,6 +16,8 @@ import { usePermission } from '@/hooks/usePermission';
- import { pageActions } from '@/store/page';
+@@ -16,6 +17,8 @@ import { pageActions } from '@/store/page';
+ import { isMobileSurface } from '@/utils/mobileSurface';
  import { StyleSheet } from '@/utils/styles';
  
 +import { AICommentsProvider } from './AIComments/context';
@@ -1877,16 +1877,16 @@ index 8aa47a64ee..c13852a459 100644
  import { focusEditorAtBlankPoint } from './blankAreaClick';
  import CollabBlockedBanner from './collab/CollabBlockedBanner';
  import { usePageCollabEligible, usePageCollabEnabled } from './collab/usePageCollab';
-@@ -145,6 +148,8 @@ interface PageEditorCanvasProps {
- const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -152,6 +155,8 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
    const { askCopilotTarget, header, fullWidthHeader, rightPanel } = props;
    const showRightPanel = rightPanel !== false;
+   const mobile = isMobileSurface();
 +  const workspaceId = useActiveWorkspaceId();
 +  const aiComments = !workspaceId && showRightPanel;
    const editable = usePageEditable();
    const editor = usePageEditorStore((s) => s.editor);
    const documentId = usePageEditorStore((s) => s.documentId);
-@@ -430,14 +435,25 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -437,14 +442,25 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
    // Comment state is hosted above every surface that reads it: the header's
    // toggle, the list below the body and the panel beside it share one set of
    // caches, and the panel's cards follow the body pane's scroll.
@@ -1920,7 +1920,7 @@ index 8aa47a64ee..c13852a459 100644
    );
  
    if (fullWidthHeader) {
-@@ -446,7 +462,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -453,7 +469,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
          {headerSlot}
          <Flexbox horizontal flex={1} style={{ minHeight: 0 }} width={'100%'}>
            {editorPane}
@@ -1929,7 +1929,7 @@ index 8aa47a64ee..c13852a459 100644
            {showRightPanel && <RightPanel />}
          </Flexbox>
        </Flexbox>,
-@@ -461,7 +477,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -468,7 +484,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
        width={'100%'}
      >
        {editorPane}

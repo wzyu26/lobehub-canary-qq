@@ -3902,10 +3902,10 @@ index 0000000000..6de6cf3330
 +  });
 +});
 diff --git a/apps/server/src/modules/AgentRuntime/GatewayStreamNotifier.ts b/apps/server/src/modules/AgentRuntime/GatewayStreamNotifier.ts
-index a4ebf6bfa6..bddf20a231 100644
+index 2ac4b1bd9b..423d9b33d5 100644
 --- a/apps/server/src/modules/AgentRuntime/GatewayStreamNotifier.ts
 +++ b/apps/server/src/modules/AgentRuntime/GatewayStreamNotifier.ts
-@@ -220,7 +220,7 @@ export class GatewayStreamNotifier implements IStreamEventManager {
+@@ -229,7 +229,7 @@ export class GatewayStreamNotifier implements IStreamEventManager {
      event: Omit<StreamEvent, 'operationId' | 'timestamp'>,
    ): Promise<string> {
      const result = await this.inner.publishStreamEvent(operationId, event);
@@ -3914,7 +3914,7 @@ index a4ebf6bfa6..bddf20a231 100644
      return result;
    }
  
-@@ -261,7 +261,7 @@ export class GatewayStreamNotifier implements IStreamEventManager {
+@@ -270,7 +270,7 @@ export class GatewayStreamNotifier implements IStreamEventManager {
      }
      for (const [index, event] of events.entries()) {
        if (failure === undefined || stored.has(index)) {
@@ -3923,7 +3923,7 @@ index a4ebf6bfa6..bddf20a231 100644
        }
      }
      if (failure !== undefined) throw failure;
-@@ -272,15 +272,22 @@ export class GatewayStreamNotifier implements IStreamEventManager {
+@@ -281,15 +281,22 @@ export class GatewayStreamNotifier implements IStreamEventManager {
    private async pushPublished(
      operationId: string,
      event: Omit<StreamEvent, 'operationId' | 'timestamp'>,
@@ -4088,10 +4088,10 @@ index 0000000000..f80f375fcb
 +  });
 +});
 diff --git a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-index 7bb12ccc0e..ca06a7ea13 100644
+index 1664d9c856..db915cd19d 100644
 --- a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
 +++ b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-@@ -404,7 +404,7 @@ export class ServerToolTransport implements ToolTransport {
+@@ -405,7 +405,7 @@ export class ServerToolTransport implements ToolTransport {
              }),
            {
              isInterrupted: () => isOperationInterrupted(this.ctx),
@@ -5813,7 +5813,7 @@ index 0e89fcee48..4cd927d673 100644
 +  return result;
  };
 diff --git a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
-index f8aa0fa0d9..7abaad3c1e 100644
+index a89888b536..3d933df1cc 100644
 --- a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
 @@ -653,14 +653,21 @@ export const prepareOperation = async (
@@ -11156,7 +11156,7 @@ index cf4139feaa..a2c15c0792 100644
        } satisfies FlowControl,
        headers: options?.extraHeaders,
 diff --git a/docs/development/database-schema.dbml b/docs/development/database-schema.dbml
-index 572d00a332..6ce08b2979 100644
+index eb29bd5a74..a38d2d3336 100644
 --- a/docs/development/database-schema.dbml
 +++ b/docs/development/database-schema.dbml
 @@ -1995,6 +1995,87 @@ table chat_groups_agents {
@@ -11248,7 +11248,7 @@ index 572d00a332..6ce08b2979 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index 302abb3279..786e830b86 100644
+index c9754546f5..8ff7d59af7 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
 @@ -172,6 +172,31 @@
@@ -11296,7 +11296,7 @@ index a114aa6644..bbd62ccfbb 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index beb3d43136..cec7fb5e96 100644
+index b2db1dbc6c..c575e08fac 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
 @@ -172,6 +172,31 @@
@@ -15404,7 +15404,7 @@ index 3fdc5d46d2..138c34b7ce 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index 34aa9a21a0..b0d0890f1f 100644
+index 1bdc44db33..eeae8a3ad1 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
 @@ -26,6 +26,35 @@ export default {
@@ -15825,7 +15825,7 @@ index 0000000000..9a77becfa9
 +  toolCallId: string;
 +}
 diff --git a/packages/types/src/index.ts b/packages/types/src/index.ts
-index 2fcf2d423e..1ad956942c 100644
+index 6eb121b169..489f6fd1fb 100644
 --- a/packages/types/src/index.ts
 +++ b/packages/types/src/index.ts
 @@ -15,6 +15,7 @@ export * from './aiChat';
@@ -15836,7 +15836,7 @@ index 2fcf2d423e..1ad956942c 100644
  export * from './asyncTask';
  export * from './auth';
  export * from './brief';
-@@ -32,6 +33,7 @@ export * from './channelRunTopic';
+@@ -33,6 +34,7 @@ export * from './channelRunTopic';
  export * from './channelVoice';
  export * from './chunk';
  export * from './contact';
@@ -16785,7 +16785,7 @@ index 7baee8b783..6b917f5588 100644
  export interface MessageListQueryContext {
    agentId?: string | null;
 diff --git a/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx b/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
-index effb520e3f..5b85b80b56 100644
+index d2e27c8508..c3d5929734 100644
 --- a/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
 +++ b/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
 @@ -18,6 +18,8 @@ import { FORM_STYLE } from '@/const/layoutTokens';
