@@ -203,10 +203,10 @@ index 0000000000..ee2634e017
 +CMD ["bun", "--no-install", "/app/worker.js"]
 diff --git a/apps/claude-code-worker/README.md b/apps/claude-code-worker/README.md
 new file mode 100644
-index 0000000000..1380d46771
+index 0000000000..b6bb41b3bb
 --- /dev/null
 +++ b/apps/claude-code-worker/README.md
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,84 @@
 +# Claude Code worker
 +
 +Deployment, account provisioning and rollback steps: [DEPLOYMENT.md](./DEPLOYMENT.md).
@@ -233,6 +233,12 @@ index 0000000000..1380d46771
 +weekly subscription usage, as the desktop app does, and reports percentages and
 +reset times only with its heartbeat; Settings → AI providers → Claude Code
 +(server) shows them.
++
++The same page can sign the worker in to Claude ("Sign in to Claude"): the
++worker runs the official `claude auth login --claudeai`, the page shows its
++authorization link, and the code the user pastes back is relayed to the CLI's
++stdin. The code lives only in server memory until the worker takes it (10
++minutes at most) and is never stored or logged; the CLI alone writes the login.
 +
 +Build from the repository root using `apps/claude-code-worker/Dockerfile` and set
 +`LOBEHUB_BUILD_REVISION` to the checked-out commit. The image pins Claude Code;
@@ -2347,6 +2353,329 @@ index 0000000000..7c2fc55bf1
 +    await this.loop;
 +  }
 +}
+diff --git a/apps/claude-code-worker/src/login.test.ts b/apps/claude-code-worker/src/login.test.ts
+new file mode 100644
+index 0000000000..d91cff9c97
+--- /dev/null
++++ b/apps/claude-code-worker/src/login.test.ts
+@@ -0,0 +1,122 @@
++import { EventEmitter } from 'node:events';
++import { PassThrough } from 'node:stream';
++
++import { describe, expect, it, vi } from 'vitest';
++
++import type { WorkerApi } from './api';
++import { serveLogins } from './login';
++import { testConfig } from './testUtils';
++
++const URL_LINE =
++  "If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&state=abc\n";
++
++/** A stand-in for `claude auth login`: prints the URL, exits 0 for the right code. */
++const fakeCli = (expectedCode: string) => {
++  const children: any[] = [];
++  const spawn = vi.fn((_command: string, args: string[]) => {
++    const child = new EventEmitter() as any;
++    child.args = args;
++    child.stdout = new PassThrough();
++    child.stderr = new PassThrough();
++    child.stdin = new PassThrough();
++    child.exitCode = null;
++    child.signalCode = null;
++    let input = '';
++    child.stdin.on('data', (chunk: Buffer) => (input += chunk.toString()));
++    child.stdin.on('finish', () => {
++      child.exitCode = input === `${expectedCode}\n` ? 0 : 1;
++      child.emit('exit', child.exitCode);
++    });
++    child.kill = vi.fn(() => {
++      child.signalCode = 'SIGKILL';
++      child.emit('exit', null);
++    });
++    // The URL arrives split across chunks.
++    setTimeout(() => {
++      child.stdout.write(URL_LINE.slice(0, 60));
++      child.stdout.write(URL_LINE.slice(60));
++    }, 5);
++    children.push(child);
++    return child;
++  });
++  return { children, spawn };
++};
++
++describe('sign-in from the settings page', () => {
++  it('relays the official URL, delivers the pasted code once and reports success', async () => {
++    const { children, spawn } = fakeCli('code#state');
++    const shutdown = new AbortController();
++    const reports: any[] = [];
++    let polls = 0;
++    const onSignedIn = vi.fn();
++    const post = vi.fn(async (route: string, body: any) => {
++      if (route === '/login/report') {
++        reports.push(body);
++        return { ok: true };
++      }
++      polls += 1;
++      if (polls === 1) return { id: 'login-1' };
++      if (polls === 2) {
++        await vi.waitFor(() => expect(reports).toHaveLength(1));
++        expect(body).toEqual({ codeSent: false, id: 'login-1', waitMs: 20_000 });
++        return { code: 'code#state', id: 'login-1' };
++      }
++      // A finished login is not acted on again.
++      expect(body).toMatchObject({ codeSent: true, id: 'login-1' });
++      shutdown.abort();
++      return { id: 'login-1' };
++    });
++    await serveLogins({
++      api: { post } as unknown as WorkerApi,
++      config: testConfig('/tmp/worker'),
++      onSignedIn,
++      signal: shutdown.signal,
++      spawn: spawn as any,
++    });
++    expect(spawn).toHaveBeenCalledTimes(1);
++    expect(children[0].args).toEqual(['auth', 'login', '--claudeai']);
++    expect(reports).toEqual([
++      {
++        id: 'login-1',
++        status: 'awaiting_code',
++        url: 'https://claude.com/cai/oauth/authorize?code=true&state=abc',
++      },
++      { id: 'login-1', status: 'succeeded' },
++    ]);
++    expect(onSignedIn).toHaveBeenCalledTimes(1);
++  });
++
++  it('reports a rejected code and stops a CLI whose login was cancelled', async () => {
++    const { children, spawn } = fakeCli('right');
++    const shutdown = new AbortController();
++    const reports: any[] = [];
++    let polls = 0;
++    const post = vi.fn(async (route: string, body: any) => {
++      if (route === '/login/report') {
++        reports.push(body);
++        return { ok: true };
++      }
++      polls += 1;
++      if (polls === 1) return { id: 'login-1' };
++      if (polls === 2) {
++        await vi.waitFor(() => expect(reports).toHaveLength(1));
++        return { code: 'wrong', id: 'login-1' };
++      }
++      if (polls === 3) return { id: 'login-2' };
++      if (polls === 4) return null;
++      shutdown.abort();
++      return null;
++    });
++    await serveLogins({
++      api: { post } as unknown as WorkerApi,
++      config: testConfig('/tmp/worker'),
++      onSignedIn: vi.fn(),
++      signal: shutdown.signal,
++      spawn: spawn as any,
++    });
++    expect(reports[1]).toMatchObject({ id: 'login-1', status: 'failed' });
++    // The replacement login's CLI is stopped once the login is gone.
++    expect(spawn).toHaveBeenCalledTimes(2);
++    expect(children[1].kill).toHaveBeenCalledWith('SIGKILL');
++  });
++});
+diff --git a/apps/claude-code-worker/src/login.ts b/apps/claude-code-worker/src/login.ts
+new file mode 100644
+index 0000000000..9325c58796
+--- /dev/null
++++ b/apps/claude-code-worker/src/login.ts
+@@ -0,0 +1,189 @@
++import { type ChildProcessWithoutNullStreams, spawn as spawnProcess } from 'node:child_process';
++import { setTimeout as delay } from 'node:timers/promises';
++
++import { buildAssistantEnvironment } from '@lobechat/heterogeneous-agents/spawn';
++
++import type { WorkerApi } from './api';
++import type { WorkerConfig } from './config';
++import { workerCliEnvironment } from './config';
++
++/** The authorization page the official CLI asks the user to open. */
++// Only a whole line counts: a chunk can end in the middle of the URL.
++const AUTHORIZE_URL = /https:\/\/\S+\/oauth\/authorize\?\S+(?=\s)/;
++/** How long the CLI may take to print its URL, or to finish after the code. */
++const CLI_STEP_TIMEOUT_MS = 60_000;
++/** An unanswered login stops with the server's own expiry. */
++const LOGIN_TTL_MS = 10 * 60_000;
++
++interface LoginTask {
++  code?: string;
++  id: string;
++}
++
++type Spawn = (command: string, args: string[], options: object) => ChildProcessWithoutNullStreams;
++
++interface LoginLoopOptions {
++  api: WorkerApi;
++  config: WorkerConfig;
++  /** Called after a successful sign-in, so the worker re-reads login and models at once. */
++  onSignedIn: () => void;
++  signal: AbortSignal;
++  spawn?: Spawn;
++}
++
++/** One `claude auth login` process: prints the URL, then reads the pasted code. */
++class LoginProcess {
++  codeSent = false;
++  readonly url: Promise<string>;
++  private readonly child: ChildProcessWithoutNullStreams;
++  private readonly exit: Promise<number | null>;
++  private readonly timer: ReturnType<typeof setTimeout>;
++
++  constructor(
++    readonly id: string,
++    config: WorkerConfig,
++    spawn: Spawn,
++  ) {
++    this.child = spawn(config.cliCommand, ['auth', 'login', '--claudeai'], {
++      cwd: config.workspaceDir,
++      env: buildAssistantEnvironment(workerCliEnvironment(config)),
++      stdio: ['pipe', 'pipe', 'pipe'],
++    });
++    this.exit = new Promise((resolve) => {
++      this.child.once('exit', (code) => resolve(code));
++      this.child.once('error', () => resolve(null));
++    });
++    // The output is only searched for the URL and never logged: after the code
++    // it may name the account.
++    let output = '';
++    this.url = new Promise((resolve, reject) => {
++      const scan = (chunk: Buffer) => {
++        output = (output + chunk.toString()).slice(-16_384);
++        const match = output.match(AUTHORIZE_URL);
++        if (match) resolve(match[0]);
++      };
++      this.child.stdout.on('data', scan);
++      this.child.stderr.on('data', scan);
++      void this.exit.then(() =>
++        reject(new Error('Claude Code exited before showing a sign-in link')),
++      );
++      setTimeout(
++        () => reject(new Error('Claude Code did not show a sign-in link')),
++        CLI_STEP_TIMEOUT_MS,
++      ).unref?.();
++    });
++    this.url.catch(() => {});
++    this.child.stdin.on('error', () => {});
++    this.timer = setTimeout(() => this.stop(), LOGIN_TTL_MS);
++    this.timer.unref?.();
++  }
++
++  /** Deliver the code; resolves true when the CLI signed in. */
++  async submit(code: string): Promise<boolean> {
++    this.codeSent = true;
++    this.child.stdin.end(`${code}\n`);
++    const exited = await Promise.race([
++      this.exit,
++      delay(CLI_STEP_TIMEOUT_MS).then(() => 'timeout' as const),
++    ]);
++    if (exited === 'timeout') this.stop();
++    return exited === 0;
++  }
++
++  stop() {
++    clearTimeout(this.timer);
++    if (this.child.exitCode === null && this.child.signalCode === null) this.child.kill('SIGKILL');
++  }
++}
++
++/**
++ * Serve sign-ins started from the settings page. The server relays the
++ * official authorization URL to the user and the code they paste back; the
++ * CLI alone talks to Anthropic and writes the login. Never logs the code or
++ * the CLI's output.
++ */
++export const serveLogins = async ({
++  api,
++  config,
++  onSignedIn,
++  signal,
++  spawn = spawnProcess as unknown as Spawn,
++}: LoginLoopOptions) => {
++  let active: LoginProcess | undefined;
++  const report = (body: Record<string, unknown>) =>
++    api.post('/login/report', body, signal).catch(() => {});
++  try {
++    while (!signal.aborted) {
++      let task: LoginTask | null;
++      try {
++        task = await api.post<LoginTask | null>(
++          '/login',
++          { codeSent: active?.codeSent, id: active?.id, waitMs: 20_000 },
++          signal,
++        );
++      } catch {
++        // An older server without this route, or a network error: try again later.
++        try {
++          await delay(30_000, undefined, { signal });
++        } catch {
++          break;
++        }
++        continue;
++      }
++      if (task && typeof task.id !== 'string') task = null;
++      if (!task && !active) {
++        // Nothing to do. The server long-polls; this only paces one that answers at once.
++        try {
++          await delay(1000, undefined, { signal });
++        } catch {
++          break;
++        }
++        continue;
++      }
++      if (!task || task.id !== active?.id) {
++        // Cancelled, expired or replaced: the waiting CLI must not take a later code.
++        active?.stop();
++        active = undefined;
++      }
++      if (!task) continue;
++      if (!active) {
++        const login = new LoginProcess(task.id, config, spawn);
++        active = login;
++        // Publishing the URL must not hold up the poll: a cancel can arrive meanwhile.
++        void login.url.then(
++          (url) => report({ id: login.id, status: 'awaiting_code', url }),
++          (error: Error) => {
++            login.stop();
++            void report({ error: error.message, id: login.id, status: 'failed' });
++          },
++        );
++        // A first poll of an already-submitted login (worker restarted) has no CLI to take it.
++        if (task.code) {
++          login.stop();
++          await report({
++            error: 'Sign-in was interrupted; start again',
++            id: login.id,
++            status: 'failed',
++          });
++        }
++        continue;
++      }
++      if (task.code && !active.codeSent) {
++        const login = active;
++        const signedIn = await login.submit(task.code);
++        await report(
++          signedIn
++            ? { id: login.id, status: 'succeeded' }
++            : {
++                error: 'Claude did not accept the code. Copy the whole code and try again.',
++                id: login.id,
++                status: 'failed',
++              },
++        );
++        if (signedIn) onSignedIn();
++      }
++    }
++  } finally {
++    active?.stop();
++  }
++};
 diff --git a/apps/claude-code-worker/src/outbox.test.ts b/apps/claude-code-worker/src/outbox.test.ts
 new file mode 100644
 index 0000000000..4b68695b8f
@@ -3946,10 +4275,10 @@ index 0000000000..0afbd15c15
 +});
 diff --git a/apps/claude-code-worker/src/service.ts b/apps/claude-code-worker/src/service.ts
 new file mode 100644
-index 0000000000..d4658e4dda
+index 0000000000..8cba526546
 --- /dev/null
 +++ b/apps/claude-code-worker/src/service.ts
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,155 @@
 +import { mkdir } from 'node:fs/promises';
 +import { setTimeout as delay } from 'node:timers/promises';
 +
@@ -3965,6 +4294,7 @@ index 0000000000..d4658e4dda
 +import { CliPrewarmer } from './cliSession';
 +import type { WorkerConfig } from './config';
 +import { pruneImageCache } from './images';
++import { serveLogins } from './login';
 +import { recoverRuns } from './outbox';
 +import { QUOTA_REFRESH_MS, readWorkerQuota } from './quota';
 +import { runOperation } from './runner';
@@ -4002,6 +4332,21 @@ index 0000000000..d4658e4dda
 +      });
 +  };
 +  void pruneImageCache(config);
++  // Cuts the heartbeat's wait short, so a new login shows up at once.
++  let kickHeartbeat = new AbortController();
++  const logins = serveLogins({
++    api,
++    config,
++    onSignedIn: () => {
++      // Another account may now be signed in: its models, quota and a fresh CLI.
++      capabilities.models = undefined;
++      capabilities.quota = undefined;
++      quotaReadAt = 0;
++      void prewarmer.clear();
++      kickHeartbeat.abort();
++    },
++    signal,
++  });
 +  // Binding health must keep flowing while a long run is consuming /claim.
 +  const heartbeats = (async () => {
 +    while (!signal.aborted) {
@@ -4024,9 +4369,12 @@ index 0000000000..d4658e4dda
 +        if (!signal.aborted) console.error('Worker login or health check unavailable');
 +      }
 +      try {
-+        await delay(config.heartbeatIntervalMs, undefined, { signal });
++        await delay(config.heartbeatIntervalMs, undefined, {
++          signal: AbortSignal.any([signal, kickHeartbeat.signal]),
++        });
 +      } catch {
-+        break;
++        if (signal.aborted) break;
++        kickHeartbeat = new AbortController();
 +      }
 +    }
 +  })();
@@ -4080,6 +4428,7 @@ index 0000000000..d4658e4dda
 +    }
 +  } finally {
 +    await heartbeats;
++    await logins;
 +    await quotaReading;
 +    await prewarmer.clear();
 +    await mcp.stop();
@@ -5071,10 +5420,10 @@ index 0000000000..7ca8bc3a7a
 +});
 diff --git a/apps/server/src/router-hono/claude-code/index.ts b/apps/server/src/router-hono/claude-code/index.ts
 new file mode 100644
-index 0000000000..fc377ca28d
+index 0000000000..320c861553
 --- /dev/null
 +++ b/apps/server/src/router-hono/claude-code/index.ts
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,240 @@
 +import { createHash, randomBytes } from 'node:crypto';
 +
 +import type { AgentInterventionRequestData } from '@lobechat/agent-gateway-client';
@@ -5089,6 +5438,7 @@ index 0000000000..fc377ca28d
 +import { waitClaudeCodeIntervention } from '@/server/services/claudeCode/interventionBridge';
 +import { prepareClaimedClaudeCodeRun } from '@/server/services/claudeCode/prepareClaim';
 +import { projectClaudeCodeEvents } from '@/server/services/claudeCode/projectEvents';
++import { reportClaudeCodeLogin, waitClaudeCodeLoginTask } from '@/server/services/claudeCode/login';
 +import { recoverClaudeCodeRuns } from '@/server/services/claudeCode/recover';
 +import { waitForClaudeCodeRunChange } from '@/server/services/claudeCode/runSignal';
 +import { isClaudeCodeServerEnabled } from '@/server/services/claudeCode/status';
@@ -5100,6 +5450,8 @@ index 0000000000..fc377ca28d
 +  finishBody,
 +  interventionBody,
 +  leaseBody,
++  loginPollBody,
++  loginReportBody,
 +  toolBody,
 +  workerStatusBody,
 +} from './schema';
@@ -5169,6 +5521,21 @@ index 0000000000..fc377ca28d
 +  );
 +  await recoverClaudeCodeRuns(scope.db);
 +  return c.json({ ok: true });
++});
++
++// Sign-in from the settings page: the worker long-polls for a login to start or
++// a pasted code to deliver, and reports the official authorization URL back.
++app.post('/login', async (c) => {
++  const { workerId } = c.get('worker');
++  const { codeSent, id, waitMs = 0 } = loginPollBody.parse(await c.req.json());
++  return c.json(
++    await waitClaudeCodeLoginTask(workerId, { codeSent, id }, waitMs, c.req.raw.signal),
++  );
++});
++
++app.post('/login/report', async (c) => {
++  const { workerId } = c.get('worker');
++  return c.json({ ok: reportClaudeCodeLogin(workerId, loginReportBody.parse(await c.req.json())) });
 +});
 +
 +app.post('/claim', async (c) => {
@@ -5299,10 +5666,10 @@ index 0000000000..fc377ca28d
 +export default app;
 diff --git a/apps/server/src/router-hono/claude-code/schema.quota.test.ts b/apps/server/src/router-hono/claude-code/schema.quota.test.ts
 new file mode 100644
-index 0000000000..b820fba853
+index 0000000000..d966f58282
 --- /dev/null
 +++ b/apps/server/src/router-hono/claude-code/schema.quota.test.ts
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,42 @@
 +// @vitest-environment node
 +import { describe, expect, it } from 'vitest';
 +
@@ -5333,12 +5700,24 @@ index 0000000000..b820fba853
 +    expect(() => workerStatusBody.parse(status({ email: 'someone@example.com' }))).toThrow();
 +  });
 +});
++
++describe('worker login report', () => {
++  it('only lets the official authorization page through', async () => {
++    const { loginReportBody } = await import('./schema');
++    const report = (url: string) => ({ id: 'login-1', status: 'awaiting_code', url });
++    expect(() =>
++      loginReportBody.parse(report('https://claude.com/cai/oauth/authorize?code=true')),
++    ).not.toThrow();
++    expect(() => loginReportBody.parse(report('https://evil.example/oauth/authorize'))).toThrow();
++    expect(() => loginReportBody.parse(report('https://claude.com.evil.example/x'))).toThrow();
++  });
++});
 diff --git a/apps/server/src/router-hono/claude-code/schema.ts b/apps/server/src/router-hono/claude-code/schema.ts
 new file mode 100644
-index 0000000000..e2ff79353a
+index 0000000000..e83cdc63ee
 --- /dev/null
 +++ b/apps/server/src/router-hono/claude-code/schema.ts
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,137 @@
 +import { z } from 'zod';
 +
 +const id = z.string().min(1).max(256);
@@ -5448,6 +5827,32 @@ index 0000000000..e2ff79353a
 +  .extend({
 +    error: z.string().max(16_000).optional(),
 +    status: z.enum(['completed', 'error', 'cancelled', 'interrupted']),
++  })
++  .strict();
++
++/** The worker's long poll for a sign-in started from the settings page. */
++export const loginPollBody = z
++  .object({
++    codeSent: z.boolean().optional(),
++    id: z.string().max(64).optional(),
++    waitMs: z.number().int().min(0).max(25_000).optional(),
++  })
++  .strict();
++
++export const loginReportBody = z
++  .object({
++    error: z.string().max(500).optional(),
++    id: z.string().max(64),
++    status: z.enum(['awaiting_code', 'failed', 'succeeded']),
++    // Only the official authorization page may reach the user's browser.
++    url: z
++      .string()
++      .max(4096)
++      .url()
++      .refine((value) =>
++        /^https:\/\/([\w-]+\.)*(claude\.com|claude\.ai|anthropic\.com)\//.test(value),
++      )
++      .optional(),
 +  })
 +  .strict();
 diff --git a/apps/server/src/router-hono/index.ts b/apps/server/src/router-hono/index.ts
@@ -5583,21 +5988,47 @@ index 162fb98eef..d09f1f2abb 100644
    updateAiProvider: aiProviderProcedure
 diff --git a/apps/server/src/routers/lambda/claudeCode.ts b/apps/server/src/routers/lambda/claudeCode.ts
 new file mode 100644
-index 0000000000..8564e591de
+index 0000000000..071b5ff3ba
 --- /dev/null
 +++ b/apps/server/src/routers/lambda/claudeCode.ts
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,89 @@
++import { TRPCError } from '@trpc/server';
 +import { ModelProvider } from 'model-bank/modelProvider';
 +import { z } from 'zod';
 +
 +import { AiProviderModel } from '@/database/models/aiProvider';
++import { ClaudeCodeModel } from '@/database/models/claudeCode';
 +import { authedProcedure, router } from '@/libs/trpc/lambda';
 +import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 +import { cancelClaudeCodeRun } from '@/server/services/claudeCode/cancel';
++import {
++  cancelClaudeCodeLogin,
++  startClaudeCodeLogin,
++  submitClaudeCodeLoginCode,
++} from '@/server/services/claudeCode/login';
 +import { isClaudeCodeListed } from '@/server/services/claudeCode/runtimeState';
-+import { getClaudeCodeStatus } from '@/server/services/claudeCode/status';
++import {
++  getClaudeCodeStatus,
++  isClaudeCodeServerEnabled,
++} from '@/server/services/claudeCode/status';
 +
 +const claudeCodeProcedure = authedProcedure.use(serverDatabase);
++
++/** Only the owner of an enabled worker can sign it in; the binding scopes this to them. */
++const ownWorkerId = async (ctx: {
++  serverDB: Parameters<typeof getClaudeCodeStatus>[0];
++  userId: string;
++  workspaceId?: string | null;
++}) => {
++  const binding = await new ClaudeCodeModel(
++    ctx.serverDB,
++    ctx.userId,
++    ctx.workspaceId ?? undefined,
++  ).getBinding();
++  if (!isClaudeCodeServerEnabled() || !binding?.enabled)
++    throw new TRPCError({ code: 'FORBIDDEN', message: 'No Claude Code worker is assigned' });
++  return binding.workerId;
++};
 +
 +export const claudeCodeRouter = router({
 +  cancel: claudeCodeProcedure
@@ -5610,6 +6041,34 @@ index 0000000000..8564e591de
 +        workspaceId: ctx.workspaceId ?? undefined,
 +      });
 +      return { status: run?.status ?? 'not_found' };
++    }),
++  cancelLogin: claudeCodeProcedure
++    .input(z.object({ id: z.string().max(64) }))
++    .mutation(async ({ ctx, input }) => {
++      cancelClaudeCodeLogin(await ownWorkerId(ctx), input.id);
++      return { ok: true };
++    }),
++  startLogin: claudeCodeProcedure.mutation(async ({ ctx }) =>
++    startClaudeCodeLogin(await ownWorkerId(ctx)),
++  ),
++  submitLoginCode: claudeCodeProcedure
++    .input(
++      z.object({
++        // The callback page shows `<code>#<state>`; nothing else belongs here.
++        code: z
++          .string()
++          .trim()
++          .min(8)
++          .max(2048)
++          .regex(/^[\w#.~-]+$/),
++        id: z.string().max(64),
++      }),
++    )
++    .mutation(async ({ ctx, input }) => {
++      const accepted = submitClaudeCodeLoginCode(await ownWorkerId(ctx), input.id, input.code);
++      if (!accepted)
++        throw new TRPCError({ code: 'CONFLICT', message: 'This sign-in is no longer waiting' });
++      return { ok: true };
 +    }),
 +  status: claudeCodeProcedure.query(async ({ ctx }) => {
 +    const workspaceId = ctx.workspaceId ?? undefined;
@@ -9386,6 +9845,239 @@ index 0000000000..99aad0be84
 +    : flatList.filter((message) => message.id !== source!.id);
 +  return { historyMessages: historyMessages as AgentState['messages'], source };
 +};
+diff --git a/apps/server/src/services/claudeCode/login.test.ts b/apps/server/src/services/claudeCode/login.test.ts
+new file mode 100644
+index 0000000000..5dd80bd6af
+--- /dev/null
++++ b/apps/server/src/services/claudeCode/login.test.ts
+@@ -0,0 +1,62 @@
++// @vitest-environment node
++import { afterEach, describe, expect, it, vi } from 'vitest';
++
++import {
++  cancelClaudeCodeLogin,
++  CLAUDE_CODE_LOGIN_TTL_MS,
++  getClaudeCodeLogin,
++  reportClaudeCodeLogin,
++  resetClaudeCodeLogins,
++  startClaudeCodeLogin,
++  submitClaudeCodeLoginCode,
++  waitClaudeCodeLoginTask,
++} from './login';
++
++const URL = 'https://claude.com/cai/oauth/authorize?code=true&state=s';
++
++afterEach(() => {
++  resetClaudeCodeLogins();
++  vi.useRealTimers();
++});
++
++describe('Claude Code sign-in relay', () => {
++  it('relays the URL to the page and the code to the worker, never the code to the page', async () => {
++    const pending = waitClaudeCodeLoginTask('worker-1', {}, 5000);
++    const { id } = startClaudeCodeLogin('worker-1');
++    // The waiting worker wakes at once.
++    expect(await pending).toEqual({ id });
++    expect(submitClaudeCodeLoginCode('worker-1', id, 'code#state')).toBe(false);
++    expect(reportClaudeCodeLogin('worker-1', { id, status: 'awaiting_code', url: URL })).toBe(true);
++    expect(getClaudeCodeLogin('worker-1')).toEqual({ id, status: 'awaiting_code', url: URL });
++
++    const delivery = waitClaudeCodeLoginTask('worker-1', { id }, 5000);
++    expect(submitClaudeCodeLoginCode('worker-1', id, 'code#state')).toBe(true);
++    expect(await delivery).toEqual({ code: 'code#state', id });
++    expect(JSON.stringify(getClaudeCodeLogin('worker-1'))).not.toContain('code#state');
++    // A delivered code is not handed out twice.
++    expect(await waitClaudeCodeLoginTask('worker-1', { codeSent: true, id }, 0)).toEqual({
++      code: 'code#state',
++      id,
++    });
++    reportClaudeCodeLogin('worker-1', { id, status: 'succeeded' });
++    expect(await waitClaudeCodeLoginTask('worker-1', { codeSent: true, id }, 0)).toEqual({ id });
++    expect(getClaudeCodeLogin('worker-1')).toEqual({ id, status: 'succeeded' });
++  });
++
++  it('keeps workers apart and ignores stale or cancelled logins', async () => {
++    const first = startClaudeCodeLogin('worker-1');
++    const second = startClaudeCodeLogin('worker-1');
++    expect(reportClaudeCodeLogin('worker-1', { id: first.id, status: 'failed' })).toBe(false);
++    expect(getClaudeCodeLogin('worker-2')).toBeUndefined();
++    expect(submitClaudeCodeLoginCode('worker-2', second.id, 'code#state')).toBe(false);
++    cancelClaudeCodeLogin('worker-1', second.id);
++    expect(await waitClaudeCodeLoginTask('worker-1', { id: second.id }, 0)).toBeNull();
++  });
++
++  it('expires an abandoned login', () => {
++    vi.useFakeTimers();
++    startClaudeCodeLogin('worker-1');
++    vi.advanceTimersByTime(CLAUDE_CODE_LOGIN_TTL_MS + 1);
++    expect(getClaudeCodeLogin('worker-1')).toBeUndefined();
++  });
++});
+diff --git a/apps/server/src/services/claudeCode/login.ts b/apps/server/src/services/claudeCode/login.ts
+new file mode 100644
+index 0000000000..8c35b3942e
+--- /dev/null
++++ b/apps/server/src/services/claudeCode/login.ts
+@@ -0,0 +1,159 @@
++import { randomUUID } from 'node:crypto';
++
++import type { ClaudeCodeLoginState } from '@lobechat/types';
++
++/**
++ * Signing a worker in to Claude from the settings page, without a shell on
++ * the server. The worker runs the official `claude auth login`, which prints
++ * an authorization URL and reads the code the user pastes back; this relays
++ * the URL to the page and the code to the worker.
++ *
++ * Kept in process memory only, like the run signal: the code is short-lived,
++ * single-use, never stored in the database and never logged. A restart drops
++ * an unfinished login, and the user simply starts again.
++ */
++const KEY = Symbol.for('lobehub.claudeCode.login');
++/** An authorization code stays valid for minutes; an abandoned login ends here. */
++export const CLAUDE_CODE_LOGIN_TTL_MS = 10 * 60_000;
++
++interface LoginSession extends ClaudeCodeLoginState {
++  code?: string;
++  expiresAt: number;
++}
++
++type Store = { sessions: Map<string, LoginSession>; waiters: Map<string, Set<() => void>> };
++
++const store = (): Store => {
++  const holder = globalThis as typeof globalThis & { [KEY]?: Store };
++  holder[KEY] ??= { sessions: new Map(), waiters: new Map() };
++  return holder[KEY];
++};
++
++const wake = (workerId: string) => {
++  for (const done of [...(store().waiters.get(workerId) ?? [])]) done();
++};
++
++const current = (workerId: string, now = Date.now()): LoginSession | undefined => {
++  const session = store().sessions.get(workerId);
++  if (!session) return undefined;
++  if (session.expiresAt > now) return session;
++  store().sessions.delete(workerId);
++  return undefined;
++};
++
++/** What the settings page may see: never the code. */
++export const getClaudeCodeLogin = (workerId: string): ClaudeCodeLoginState | undefined => {
++  const session = current(workerId);
++  if (!session) return undefined;
++  const { code: _code, expiresAt: _expiresAt, ...visible } = session;
++  return visible;
++};
++
++/** Start (or restart) a login. The worker picks it up within a second. */
++export const startClaudeCodeLogin = (workerId: string): ClaudeCodeLoginState => {
++  const session: LoginSession = {
++    expiresAt: Date.now() + CLAUDE_CODE_LOGIN_TTL_MS,
++    id: randomUUID(),
++    status: 'requested',
++  };
++  store().sessions.set(workerId, session);
++  wake(workerId);
++  return getClaudeCodeLogin(workerId)!;
++};
++
++export const submitClaudeCodeLoginCode = (workerId: string, id: string, code: string) => {
++  const session = current(workerId);
++  if (!session || session.id !== id || session.status !== 'awaiting_code') return false;
++  session.code = code;
++  session.status = 'submitting';
++  wake(workerId);
++  return true;
++};
++
++export const cancelClaudeCodeLogin = (workerId: string, id: string) => {
++  const session = current(workerId);
++  if (!session || session.id !== id) return;
++  store().sessions.delete(workerId);
++  wake(workerId);
++};
++
++/** The worker's report on the CLI it runs for login `id`. Stale reports are ignored. */
++export const reportClaudeCodeLogin = (
++  workerId: string,
++  report: {
++    error?: string;
++    id: string;
++    status: 'awaiting_code' | 'failed' | 'succeeded';
++    url?: string;
++  },
++) => {
++  const session = current(workerId);
++  if (!session || session.id !== report.id) return false;
++  if (report.status === 'awaiting_code') {
++    if (session.status !== 'requested' || !report.url) return false;
++    session.url = report.url;
++  } else {
++    // The code has been used (or the CLI is gone): never hand it out again.
++    session.code = undefined;
++    session.url = undefined;
++    session.error = report.status === 'failed' ? report.error : undefined;
++  }
++  session.status = report.status;
++  return true;
++};
++
++/** What the worker must act on: a login to start, a code to deliver, or nothing. */
++export interface ClaudeCodeLoginTask {
++  code?: string;
++  id: string;
++}
++
++const taskFor = (workerId: string): ClaudeCodeLoginTask | null => {
++  const session = current(workerId);
++  if (!session) return null;
++  if (session.status === 'requested') return { id: session.id };
++  if (session.status === 'submitting' && session.code)
++    return { code: session.code, id: session.id };
++  // Still waiting for the user (or finished): the worker keeps its CLI as is.
++  return { id: session.id };
++};
++
++/**
++ * Long poll for the worker. Returns at once when the login differs from what
++ * the worker already handled, else waits for a change. `null` means no login
++ * is wanted, so a CLI still waiting for a code should stop.
++ */
++export const waitClaudeCodeLoginTask = async (
++  workerId: string,
++  known: { codeSent?: boolean; id?: string },
++  waitMs: number,
++  signal?: AbortSignal,
++): Promise<ClaudeCodeLoginTask | null> => {
++  const differs = (task: ClaudeCodeLoginTask | null) =>
++    (task?.id ?? undefined) !== known.id || (!!task?.code && !known.codeSent);
++  let task = taskFor(workerId);
++  if (differs(task) || waitMs <= 0 || signal?.aborted) return task;
++  await new Promise<void>((resolve) => {
++    const { waiters } = store();
++    const set = waiters.get(workerId) ?? new Set();
++    waiters.set(workerId, set);
++    const done = () => {
++      clearTimeout(timer);
++      set.delete(done);
++      if (set.size === 0) waiters.delete(workerId);
++      signal?.removeEventListener('abort', done);
++      resolve();
++    };
++    const timer = setTimeout(done, waitMs);
++    set.add(done);
++    signal?.addEventListener('abort', done, { once: true });
++  });
++  task = taskFor(workerId);
++  return task;
++};
++
++/** Tests only. */
++export const resetClaudeCodeLogins = () => {
++  store().sessions.clear();
++  store().waiters.clear();
++};
 diff --git a/apps/server/src/services/claudeCode/messageScope.ts b/apps/server/src/services/claudeCode/messageScope.ts
 new file mode 100644
 index 0000000000..33e814a6f5
@@ -10795,12 +11487,14 @@ index 0000000000..1e6c8b9caa
 +});
 diff --git a/apps/server/src/services/claudeCode/status.ts b/apps/server/src/services/claudeCode/status.ts
 new file mode 100644
-index 0000000000..391a142b03
+index 0000000000..de3238b76a
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/status.ts
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,36 @@
 +import { ClaudeCodeModel } from '@/database/models/claudeCode';
 +import type { LobeChatDatabase } from '@/database/type';
++
++import { getClaudeCodeLogin } from './login';
 +
 +/** Explicit opt-in; absence must leave both HTTP APIs and model entry disabled. */
 +export const isClaudeCodeServerEnabled = () => process.env.CLAUDE_CODE_SERVER_ENABLED === '1';
@@ -10829,6 +11523,7 @@ index 0000000000..391a142b03
 +      displayName: label,
 +      id,
 +    })),
++    login: getClaudeCodeLogin(binding.workerId),
 +    quota: binding.capabilities?.quota,
 +  };
 +};
@@ -11795,10 +12490,10 @@ index eb29bd5a74..a38d2d3336 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index c9754546f5..d8ea5811bb 100644
+index c9754546f5..046a3dd509 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
-@@ -172,6 +172,43 @@
+@@ -172,6 +172,54 @@
    "claudeCodeInstallGuide.menuNotification.title": "Claude Code CLI not found",
    "claudeCodeInstallGuide.reason": "LobeHub could not start Claude Code: {{message}}",
    "claudeCodeInstallGuide.title": "Install Claude Code CLI",
@@ -11829,7 +12524,18 @@ index c9754546f5..d8ea5811bb 100644
 +    "quota.unavailable.credentials-expired": "The worker's sign-in token is due for renewal; usage updates after the next chat.",
 +    "quota.unavailable.credentials-not-found": "No Claude sign-in found on the worker, so usage cannot be read.",
 +    "quota.unavailable.request-blocked": "Anthropic refused the usage request from this server's network.",
-+    "quota.unavailable.error": "Could not read usage just now; it retries in a few minutes."
++    "quota.unavailable.error": "Could not read usage just now; it retries in a few minutes.",
++    "login.title": "Sign in from here",
++    "login.desc": "Opens Claude's official sign-in page and signs the server worker in with the code it shows. No server shell needed.",
++    "login.start": "Sign in to Claude",
++    "login.relogin": "Sign in again",
++    "login.preparing": "Getting the sign-in link from the worker…",
++    "login.open": "1. Open the Claude sign-in page",
++    "login.codePlaceholder": "2. Paste the code the page shows",
++    "login.submit": "Sign in",
++    "login.cancel": "Cancel",
++    "login.succeeded": "Signed in",
++    "login.failed": "Sign-in failed. Try again."
 +  },
 +  "claudeCodeServer": {
 +    "name": "Claude Code (server)",
@@ -11855,10 +12561,10 @@ index a114aa6644..bbd62ccfbb 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index b2db1dbc6c..d29b18e067 100644
+index b2db1dbc6c..13f0f5cd7e 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
-@@ -172,6 +172,43 @@
+@@ -172,6 +172,54 @@
    "claudeCodeInstallGuide.menuNotification.title": "未找到 Claude Code CLI",
    "claudeCodeInstallGuide.reason": "LobeHub 无法启动 Claude Code：{{message}}",
    "claudeCodeInstallGuide.title": "安装 Claude Code CLI",
@@ -11889,7 +12595,18 @@ index b2db1dbc6c..d29b18e067 100644
 +    "quota.unavailable.credentials-expired": "worker 的登录令牌待续期，下次对话后用量会更新。",
 +    "quota.unavailable.credentials-not-found": "worker 上没有找到 Claude 登录，无法读取用量。",
 +    "quota.unavailable.request-blocked": "Anthropic 拒绝了来自这台服务器网络的用量请求。",
-+    "quota.unavailable.error": "暂时读不到用量，几分钟后会重试。"
++    "quota.unavailable.error": "暂时读不到用量，几分钟后会重试。",
++    "login.title": "在网页登录",
++    "login.desc": "打开 Claude 官方登录页面，用页面显示的授权码给服务器上的 worker 登录，不用再去服务器后台。",
++    "login.start": "登录 Claude",
++    "login.relogin": "重新登录",
++    "login.preparing": "正在从 worker 获取登录链接…",
++    "login.open": "1. 打开 Claude 登录页面",
++    "login.codePlaceholder": "2. 粘贴页面显示的授权码",
++    "login.submit": "登录",
++    "login.cancel": "取消",
++    "login.succeeded": "登录成功",
++    "login.failed": "登录失败，请重试。"
 +  },
 +  "claudeCodeServer": {
 +    "name": "Claude Code（服务器）",
@@ -15975,10 +16692,10 @@ index 3fdc5d46d2..138c34b7ce 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index 1bdc44db33..e2dd6f4164 100644
+index 1bdc44db33..cb2e08cf27 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
-@@ -26,6 +26,52 @@ export default {
+@@ -26,6 +26,64 @@ export default {
    'heteroAgent.antigravityQuota.error':
      'Could not query Antigravity quota. Check the device and try again.',
  
@@ -16018,6 +16735,18 @@ index 1bdc44db33..e2dd6f4164 100644
 +    "Anthropic refused the usage request from this server's network.",
 +  'claudeCodeProvider.quota.unavailable.error':
 +    'Could not read usage just now; it retries in a few minutes.',
++  'claudeCodeProvider.login.title': 'Sign in from here',
++  'claudeCodeProvider.login.desc':
++    "Opens Claude's official sign-in page and signs the server worker in with the code it shows. No server shell needed.",
++  'claudeCodeProvider.login.start': 'Sign in to Claude',
++  'claudeCodeProvider.login.relogin': 'Sign in again',
++  'claudeCodeProvider.login.preparing': 'Getting the sign-in link from the worker…',
++  'claudeCodeProvider.login.open': '1. Open the Claude sign-in page',
++  'claudeCodeProvider.login.codePlaceholder': '2. Paste the code the page shows',
++  'claudeCodeProvider.login.submit': 'Sign in',
++  'claudeCodeProvider.login.cancel': 'Cancel',
++  'claudeCodeProvider.login.succeeded': 'Signed in',
++  'claudeCodeProvider.login.failed': 'Sign-in failed. Try again.',
 +  'claudeCodeServer.name': 'Claude Code (server)',
 +  'claudeCodeServer.checking': 'Checking your server Claude Code connection\u2026',
 +  'claudeCodeServer.disabled':
@@ -16347,13 +17076,14 @@ index 0000000000..453ec738ea
 +});
 diff --git a/packages/types/src/assistantRuntime.ts b/packages/types/src/assistantRuntime.ts
 new file mode 100644
-index 0000000000..ca95e55d87
+index 0000000000..b64116f923
 --- /dev/null
 +++ b/packages/types/src/assistantRuntime.ts
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,26 @@
 +import type {
 +  AssistantRuntimeBackend,
 +  ClaudeCodeAuthStatus,
++  ClaudeCodeLoginState,
 +  ClaudeCodeWorkerQuota,
 +} from './claudeCode';
 +
@@ -16370,16 +17100,18 @@ index 0000000000..ca95e55d87
 +  enabled: boolean;
 +  /** False once the owner switched the provider off in settings: models stay out of pickers. */
 +  listed?: boolean;
++  /** A sign-in started from the settings page, while it lasts. */
++  login?: ClaudeCodeLoginState;
 +  models: Array<{ displayName: string; id: string }>;
 +  /** The worker login's subscription usage, when the worker has read it. */
 +  quota?: ClaudeCodeWorkerQuota;
 +}
 diff --git a/packages/types/src/claudeCode.ts b/packages/types/src/claudeCode.ts
 new file mode 100644
-index 0000000000..68c290ba68
+index 0000000000..ece950d102
 --- /dev/null
 +++ b/packages/types/src/claudeCode.ts
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,73 @@
 +/** Execution belongs to the ordinary assistant; this is not an assistant type. */
 +export type AssistantRuntimeBackend = 'api' | 'claude-code';
 +
@@ -16406,6 +17138,17 @@ index 0000000000..68c290ba68
 +  /** ms epoch of the reading the windows come from. */
 +  updatedAt?: number;
 +  weekly?: ClaudeCodeQuotaWindow;
++}
++
++/**
++ * A sign-in started from the settings page. `url` is the official authorization
++ * page; the code the user pastes back is never part of this state.
++ */
++export interface ClaudeCodeLoginState {
++  error?: string;
++  id: string;
++  status: 'requested' | 'awaiting_code' | 'submitting' | 'succeeded' | 'failed';
++  url?: string;
 +}
 +
 +export interface ClaudeCodeWorkerCapabilities {
@@ -16894,6 +17637,138 @@ index f3dd14161d..4b89e9a593 100644
            showAbility={false}
            style={{ minWidth: 0, width: '100%' }}
            value={value}
+diff --git a/src/features/Settings/provider/detail/claudeCode/LoginControl.tsx b/src/features/Settings/provider/detail/claudeCode/LoginControl.tsx
+new file mode 100644
+index 0000000000..700c146932
+--- /dev/null
++++ b/src/features/Settings/provider/detail/claudeCode/LoginControl.tsx
+@@ -0,0 +1,126 @@
++'use client';
++
++import type { ClaudeCodeAuthStatus, ClaudeCodeLoginState } from '@lobechat/types';
++import { Button, Flexbox, InputPassword, Tag, Text, toast } from '@lobehub/ui';
++import { memo, useState } from 'react';
++import { useTranslation } from 'react-i18next';
++
++import { claudeCodeService } from '@/services/claudeCode';
++
++interface LoginControlProps {
++  authStatus: ClaudeCodeAuthStatus;
++  login?: ClaudeCodeLoginState;
++  /** Refresh the status after each step, so the next state shows at once. */
++  onChange: () => Promise<unknown>;
++}
++
++/**
++ * Sign the server worker in to Claude from this page. The worker runs the
++ * official `claude auth login`; the user opens its authorization page and
++ * pastes the code it shows back here.
++ */
++const LoginControl = memo<LoginControlProps>(({ authStatus, login, onChange }) => {
++  const { t } = useTranslation('chat');
++  const [code, setCode] = useState('');
++  const [busy, setBusy] = useState(false);
++
++  const run = async (action: () => Promise<unknown>) => {
++    setBusy(true);
++    try {
++      await action();
++      await onChange();
++    } catch (error) {
++      toast.error(error instanceof Error ? error.message : t('claudeCodeProvider.login.failed'));
++    } finally {
++      setBusy(false);
++    }
++  };
++
++  const start = () =>
++    run(async () => {
++      setCode('');
++      await claudeCodeService.startLogin();
++    });
++
++  const submit = () =>
++    run(async () => {
++      if (!login) return;
++      await claudeCodeService.submitLoginCode(login.id, code.trim());
++      setCode('');
++    });
++
++  const startButton = (
++    <Button loading={busy} size={'small'} onClick={start}>
++      {t(
++        authStatus === 'logged_in'
++          ? 'claudeCodeProvider.login.relogin'
++          : 'claudeCodeProvider.login.start',
++      )}
++    </Button>
++  );
++
++  if (!login || login.status === 'succeeded') {
++    return (
++      <Flexbox horizontal align={'center'} gap={8} justify={'flex-end'}>
++        {login?.status === 'succeeded' && (
++          <Tag color={'success'}>{t('claudeCodeProvider.login.succeeded')}</Tag>
++        )}
++        {startButton}
++      </Flexbox>
++    );
++  }
++
++  if (login.status === 'failed') {
++    return (
++      <Flexbox horizontal align={'center'} gap={8} justify={'flex-end'} wrap={'wrap'}>
++        <Text type={'danger'}>{login.error ?? t('claudeCodeProvider.login.failed')}</Text>
++        {startButton}
++      </Flexbox>
++    );
++  }
++
++  const cancel = (
++    <Button
++      disabled={busy}
++      size={'small'}
++      type={'text'}
++      onClick={() => run(() => claudeCodeService.cancelLogin(login.id))}
++    >
++      {t('claudeCodeProvider.login.cancel')}
++    </Button>
++  );
++
++  if (login.status === 'requested' || !login.url) {
++    return (
++      <Flexbox horizontal align={'center'} gap={8} justify={'flex-end'}>
++        <Text type={'secondary'}>{t('claudeCodeProvider.login.preparing')}</Text>
++        {cancel}
++      </Flexbox>
++    );
++  }
++
++  const submitting = login.status === 'submitting';
++  return (
++    <Flexbox gap={8} style={{ maxWidth: 420, width: '100%' }}>
++      <Button block href={login.url} rel={'noopener noreferrer'} target={'_blank'} type={'primary'}>
++        {t('claudeCodeProvider.login.open')}
++      </Button>
++      <Flexbox horizontal gap={8}>
++        <InputPassword
++          autoComplete={'off'}
++          disabled={submitting}
++          placeholder={t('claudeCodeProvider.login.codePlaceholder')}
++          value={code}
++          onChange={(event) => setCode(event.target.value)}
++          onPressEnter={() => code.trim() && void submit()}
++        />
++        <Button disabled={!code.trim()} loading={busy || submitting} onClick={() => void submit()}>
++          {t('claudeCodeProvider.login.submit')}
++        </Button>
++        {cancel}
++      </Flexbox>
++    </Flexbox>
++  );
++});
++
++export default LoginControl;
 diff --git a/src/features/Settings/provider/detail/claudeCode/QuotaWindow.tsx b/src/features/Settings/provider/detail/claudeCode/QuotaWindow.tsx
 new file mode 100644
 index 0000000000..2f52317e0a
@@ -16940,10 +17815,10 @@ index 0000000000..2f52317e0a
 +export default QuotaWindow;
 diff --git a/src/features/Settings/provider/detail/claudeCode/index.tsx b/src/features/Settings/provider/detail/claudeCode/index.tsx
 new file mode 100644
-index 0000000000..a796e76fd5
+index 0000000000..663cdd5131
 --- /dev/null
 +++ b/src/features/Settings/provider/detail/claudeCode/index.tsx
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,164 @@
 +'use client';
 +
 +import { Flexbox, Tag, Text } from '@lobehub/ui';
@@ -16961,6 +17836,7 @@ index 0000000000..a796e76fd5
 +import { useUserStore } from '@/store/user';
 +
 +import ProviderConfig from '../../features/ProviderConfig';
++import LoginControl from './LoginControl';
 +import QuotaWindow from './QuotaWindow';
 +
 +const id = ModelProvider.ClaudeCode;
@@ -16985,7 +17861,11 @@ index 0000000000..a796e76fd5
 +  const { data, isLoading, mutate } = useClientDataSWR(
 +    userId ? claudeCodeKeys.status(userId) : null,
 +    () => claudeCodeService.getStatus(),
-+    { refreshInterval: 15_000 },
++    // A sign-in in progress moves on within seconds; poll faster while it does.
++    {
++      refreshInterval: (latest) =>
++        latest?.login && !['succeeded', 'failed'].includes(latest.login.status) ? 2000 : 15_000,
++    },
 +  );
 +
 +  // The model pickers read the listed flag from this status; refresh it with the switch.
@@ -17038,6 +17918,21 @@ index 0000000000..a796e76fd5
 +          desc: t('claudeCodeProvider.authDesc'),
 +          label: t('claudeCodeProvider.authTitle'),
 +        },
++        ...(data?.enabled
++          ? [
++              {
++                children: (
++                  <LoginControl
++                    authStatus={authStatus}
++                    login={data.login}
++                    onChange={() => mutate()}
++                  />
++                ),
++                desc: t('claudeCodeProvider.login.desc'),
++                label: t('claudeCodeProvider.login.title'),
++              },
++            ]
++          : []),
 +        {
 +          children: value(<QuotaWindow window={quota?.session} />),
 +          desc: quotaDesc,
@@ -17601,10 +18496,10 @@ index 3becd8f4fa..c9787b7f35 100644
            model: config.model,
 diff --git a/src/services/claudeCode.ts b/src/services/claudeCode.ts
 new file mode 100644
-index 0000000000..ec481481bb
+index 0000000000..8c565bde07
 --- /dev/null
 +++ b/src/services/claudeCode.ts
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,23 @@
 +import type { ClaudeCodeStatus } from '@lobechat/types';
 +
 +import { lambdaClient } from '@/libs/trpc/client';
@@ -17612,6 +18507,18 @@ index 0000000000..ec481481bb
 +class ClaudeCodeService {
 +  getStatus(): Promise<ClaudeCodeStatus> {
 +    return lambdaClient.claudeCode.status.query();
++  }
++
++  startLogin() {
++    return lambdaClient.claudeCode.startLogin.mutate();
++  }
++
++  submitLoginCode(id: string, code: string) {
++    return lambdaClient.claudeCode.submitLoginCode.mutate({ code, id });
++  }
++
++  cancelLogin(id: string) {
++    return lambdaClient.claudeCode.cancelLogin.mutate({ id });
 +  }
 +}
 +
