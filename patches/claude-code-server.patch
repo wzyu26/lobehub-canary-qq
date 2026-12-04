@@ -203,10 +203,10 @@ index 0000000000..ee2634e017
 +CMD ["bun", "--no-install", "/app/worker.js"]
 diff --git a/apps/claude-code-worker/README.md b/apps/claude-code-worker/README.md
 new file mode 100644
-index 0000000000..7c0a43986c
+index 0000000000..1380d46771
 --- /dev/null
 +++ b/apps/claude-code-worker/README.md
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,78 @@
 +# Claude Code worker
 +
 +Deployment, account provisioning and rollback steps: [DEPLOYMENT.md](./DEPLOYMENT.md).
@@ -223,6 +223,16 @@ index 0000000000..7c0a43986c
 +The launcher fixes `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, so Claude's automatic
 +memory files are neither loaded nor created. Explicit workspace files and
 +`CLAUDE.md` remain available; LobeHub prepares the current user-memory context.
++
++A turn's images start downloading as soon as it is claimed, while the CLI
++starts; only writing the prompt waits for them. Downloads are kept in
++`state/image-cache/` (keyed by the file's URL path, up to 3 days and 256 MB), so
++the earlier images a conversation attaches again are not fetched every turn.
++
++Every two minutes (and after each turn) the worker reads its login's 5-hour and
++weekly subscription usage, as the desktop app does, and reports percentages and
++reset times only with its heartbeat; Settings → AI providers → Claude Code
++(server) shows them.
 +
 +Build from the repository root using `apps/claude-code-worker/Dockerfile` and set
 +`LOBEHUB_BUILD_REVISION` to the checked-out commit. The image pins Claude Code;
@@ -1943,6 +1953,200 @@ index 0000000000..0bec43613f
 +  PATH: '/usr/local/bin:/usr/bin:/bin',
 +  TMPDIR: '/tmp',
 +});
+diff --git a/apps/claude-code-worker/src/images.test.ts b/apps/claude-code-worker/src/images.test.ts
+new file mode 100644
+index 0000000000..9f2f79b52a
+--- /dev/null
++++ b/apps/claude-code-worker/src/images.test.ts
+@@ -0,0 +1,88 @@
++import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
++import os from 'node:os';
++import path from 'node:path';
++
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++
++import { imageCacheDir, pruneImageCache, resolvePromptImages, stableImageId } from './images';
++
++// A 1x1 PNG.
++const PNG = Buffer.from(
++  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
++  'base64',
++);
++
++describe('prompt images', () => {
++  let root: string;
++  beforeEach(async () => {
++    root = await mkdtemp(path.join(os.tmpdir(), 'worker-images-'));
++  });
++  afterEach(async () => {
++    await rm(root, { force: true, recursive: true });
++  });
++
++  it('keys a signed URL by its object path', () => {
++    expect(stableImageId('https://files.example/u/1/a.png?X-Amz-Signature=abc')).toBe(
++      'https://files.example/u/1/a.png',
++    );
++    expect(stableImageId('data:image/png;base64,AAAA')).toBeUndefined();
++  });
++
++  it('leaves text-only prompts untouched', async () => {
++    const fetcher = vi.fn();
++    expect(await resolvePromptImages('hello', { fetcher })).toBe('hello');
++    const blocks = [{ text: 'hi', type: 'text' as const }];
++    expect(await resolvePromptImages(blocks, { fetcher })).toBe(blocks);
++    expect(fetcher).not.toHaveBeenCalled();
++  });
++
++  it('inlines images and reuses a download when a later turn re-signs the same file', async () => {
++    const fetcher = vi.fn(
++      async () => new Response(PNG, { headers: { 'content-type': 'image/png' } }),
++    ) as unknown as typeof fetch;
++    const cacheDir = imageCacheDir({ stateDir: root });
++    const turn = (signature: string) => [
++      { text: 'earlier', type: 'text' as const },
++      {
++        source: { type: 'url' as const, url: `https://files.example/u/1/a.png?sig=${signature}` },
++        type: 'image' as const,
++      },
++    ];
++    const first = await resolvePromptImages(turn('one'), { cacheDir, fetcher });
++    expect(first).toEqual([
++      { text: 'earlier', type: 'text' },
++      {
++        source: { data: PNG.toString('base64'), mediaType: 'image/png', type: 'base64' },
++        type: 'image',
++      },
++    ]);
++    const second = await resolvePromptImages(turn('two'), { cacheDir, fetcher });
++    expect(second).toEqual(first);
++    expect(fetcher).toHaveBeenCalledTimes(1);
++  });
++
++  it('fails the prompt when an image cannot be downloaded', async () => {
++    const fetcher = vi.fn(
++      async () => new Response('gone', { status: 404 }),
++    ) as unknown as typeof fetch;
++    await expect(
++      resolvePromptImages(
++        [{ source: { type: 'url', url: 'https://files.example/missing.png' }, type: 'image' }],
++        { cacheDir: imageCacheDir({ stateDir: root }), fetcher },
++      ),
++    ).rejects.toThrow(/404/);
++  });
++
++  it('prunes old cache entries and never throws without a cache', async () => {
++    await expect(pruneImageCache({ stateDir: root })).resolves.toBeUndefined();
++    const cacheDir = imageCacheDir({ stateDir: root });
++    await mkdir(cacheDir, { recursive: true });
++    const now = Date.now();
++    await writeFile(path.join(cacheDir, 'fresh'), 'a');
++    await writeFile(path.join(cacheDir, 'stale'), 'b');
++    const old = new Date(now - 4 * 24 * 60 * 60 * 1000);
++    await utimes(path.join(cacheDir, 'stale'), old, old);
++    await pruneImageCache({ stateDir: root }, now);
++    expect(await readdir(cacheDir)).toEqual(['fresh']);
++  });
++});
+diff --git a/apps/claude-code-worker/src/images.ts b/apps/claude-code-worker/src/images.ts
+new file mode 100644
+index 0000000000..90e6e04b7f
+--- /dev/null
++++ b/apps/claude-code-worker/src/images.ts
+@@ -0,0 +1,94 @@
++import { readdir, rm, stat } from 'node:fs/promises';
++import path from 'node:path';
++
++import {
++  type AgentContentBlock,
++  type AgentPromptInput,
++  normalizeImage,
++  type NormalizeImageOptions,
++} from '@lobechat/heterogeneous-agents/spawn';
++
++import type { WorkerConfig } from './config';
++
++/** Downloaded images kept for later turns of a conversation, which attach them again. */
++export const imageCacheDir = (config: Pick<WorkerConfig, 'stateDir'>) =>
++  path.join(config.stateDir, 'image-cache');
++
++const CACHE_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
++const CACHE_MAX_BYTES = 256 * 1024 * 1024;
++
++/**
++ * A signed file URL gets a new query string every turn; the object path names
++ * the image. Uploaded files never change in place, so the path is a stable key.
++ */
++export const stableImageId = (url: string): string | undefined => {
++  try {
++    const parsed = new URL(url);
++    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
++    return `${parsed.origin}${parsed.pathname}`;
++  } catch {
++    return undefined;
++  }
++};
++
++/**
++ * Download every URL image of a prompt (in parallel, from the cache when a
++ * previous turn already fetched it) and inline the bytes, so the prompt can be
++ * written to a CLI without waiting on the network. The runner starts this as
++ * soon as the turn is claimed, while the CLI boots.
++ */
++export const resolvePromptImages = async (
++  prompt: AgentPromptInput,
++  options: NormalizeImageOptions = {},
++): Promise<AgentPromptInput> => {
++  if (typeof prompt === 'string') return prompt;
++  const isRemote = (block: AgentContentBlock) =>
++    block.type === 'image' && block.source.type === 'url' && !!stableImageId(block.source.url);
++  if (!prompt.some(isRemote)) return prompt;
++  return Promise.all(
++    prompt.map(async (block): Promise<AgentContentBlock> => {
++      if (!isRemote(block) || block.type !== 'image' || block.source.type !== 'url') return block;
++      const { source } = block;
++      const image = await normalizeImage(
++        { ...source, id: source.id ?? stableImageId(source.url) },
++        options,
++      );
++      return {
++        source: {
++          data: image.buffer.toString('base64'),
++          mediaType: image.mediaType,
++          type: 'base64',
++        },
++        type: 'image',
++      };
++    }),
++  );
++};
++
++/** Drop cached images older than a few days, then the oldest beyond the size cap. Never throws. */
++export const pruneImageCache = async (
++  config: Pick<WorkerConfig, 'stateDir'>,
++  now = Date.now(),
++): Promise<void> => {
++  const directory = imageCacheDir(config);
++  try {
++    const files = await Promise.all(
++      (await readdir(directory, { withFileTypes: true }))
++        .filter((entry) => entry.isFile())
++        .map(async (entry) => {
++          const file = path.join(directory, entry.name);
++          const info = await stat(file);
++          return { file, mtime: info.mtimeMs, size: info.size };
++        }),
++    );
++    files.sort((a, b) => b.mtime - a.mtime);
++    let total = 0;
++    for (const { file, mtime, size } of files) {
++      total += size;
++      if (now - mtime > CACHE_MAX_AGE_MS || total > CACHE_MAX_BYTES)
++        await rm(file, { force: true });
++    }
++  } catch {
++    // No cache yet, or a file vanished meanwhile: nothing to prune.
++  }
++};
 diff --git a/apps/claude-code-worker/src/index.ts b/apps/claude-code-worker/src/index.ts
 new file mode 100644
 index 0000000000..4ab6dd4608
@@ -2545,6 +2749,148 @@ index 0000000000..1830bdc3f1
 +    }
 +  }
 +};
+diff --git a/apps/claude-code-worker/src/quota.test.ts b/apps/claude-code-worker/src/quota.test.ts
+new file mode 100644
+index 0000000000..d353812c98
+--- /dev/null
++++ b/apps/claude-code-worker/src/quota.test.ts
+@@ -0,0 +1,64 @@
++import { describe, expect, it, vi } from 'vitest';
++
++import { readWorkerQuota, toWorkerQuota } from './quota';
++import { testConfig } from './testUtils';
++
++const okSnapshot = {
++  error: null,
++  identity: { email: 'someone@example.com' },
++  provider: 'claude-code' as const,
++  scopedWeekly: {
++    modelName: 'Opus',
++    window: { resetsAt: 3000, usedPercent: 80.4, windowMinutes: 10_080 },
++  },
++  session: { resetsAt: 1000, usedPercent: 25, windowMinutes: 300 },
++  status: 'ok' as const,
++  updatedAt: 500,
++  weekly: { resetsAt: 2000, usedPercent: 60, windowMinutes: 10_080 },
++};
++
++describe('worker quota', () => {
++  it('keeps percentages and reset times only', () => {
++    expect(toWorkerQuota(okSnapshot)).toEqual({
++      scopedWeekly: { modelName: 'Opus', resetsAt: 3000, usedPercent: 80 },
++      session: { resetsAt: 1000, usedPercent: 25 },
++      updatedAt: 500,
++      weekly: { resetsAt: 2000, usedPercent: 60 },
++    });
++  });
++
++  it('keeps the last good reading when a later one fails, and says why', () => {
++    const previous = toWorkerQuota(okSnapshot);
++    expect(
++      toWorkerQuota(
++        {
++          ...okSnapshot,
++          error: 'expired',
++          reason: 'credentials-expired',
++          scopedWeekly: null,
++          session: null,
++          status: 'unavailable',
++          weekly: null,
++        },
++        previous,
++      ),
++    ).toEqual({ ...previous, unavailable: 'credentials-expired' });
++    expect(toWorkerQuota({ ...okSnapshot, error: '500', status: 'error' }, undefined)).toEqual({
++      unavailable: 'error',
++    });
++  });
++
++  it('reads the login in the worker config dir and survives a sampler crash', async () => {
++    const config = testConfig('/tmp/root');
++    const fetchQuota = vi.fn(async () => okSnapshot);
++    await readWorkerQuota(config, undefined, fetchQuota);
++    expect(fetchQuota).toHaveBeenCalledWith({ claudeConfigDirPath: config.configDir, env: {} });
++    const failing = vi.fn(async () => {
++      throw new Error('boom');
++    });
++    expect(await readWorkerQuota(config, { updatedAt: 1 }, failing)).toEqual({
++      unavailable: 'error',
++      updatedAt: 1,
++    });
++  });
++});
+diff --git a/apps/claude-code-worker/src/quota.ts b/apps/claude-code-worker/src/quota.ts
+new file mode 100644
+index 0000000000..35b1969474
+--- /dev/null
++++ b/apps/claude-code-worker/src/quota.ts
+@@ -0,0 +1,66 @@
++import type { ClaudeCodeQuotaSnapshot } from '@lobechat/heterogeneous-agents/quota';
++import { fetchClaudeCodeQuota } from '@lobechat/heterogeneous-agents/quota-sampler';
++import type { ClaudeCodeQuotaWindow, ClaudeCodeWorkerQuota } from '@lobechat/types';
++
++import type { WorkerConfig } from './config';
++
++/** Usage changes slowly; the settings page refreshes every 15 seconds anyway. */
++export const QUOTA_REFRESH_MS = 120_000;
++
++const toWindow = (
++  window: { resetsAt: number | null; usedPercent: number } | null | undefined,
++): ClaudeCodeQuotaWindow | undefined =>
++  window
++    ? {
++        resetsAt: window.resetsAt,
++        usedPercent: Math.min(100, Math.max(0, Math.round(window.usedPercent))),
++      }
++    : undefined;
++
++/**
++ * The part of a quota snapshot the settings page shows: percentages and reset
++ * times only, never the account identity. A failed reading keeps the previous
++ * windows and says why they are not current.
++ */
++export const toWorkerQuota = (
++  snapshot: ClaudeCodeQuotaSnapshot,
++  previous?: ClaudeCodeWorkerQuota,
++): ClaudeCodeWorkerQuota => {
++  if (snapshot.status !== 'ok') {
++    const unavailable =
++      snapshot.status === 'unavailable' && snapshot.reason && snapshot.reason !== 'external-auth'
++        ? snapshot.reason
++        : 'error';
++    return { ...previous, unavailable };
++  }
++  const scoped = snapshot.scopedWeekly;
++  const scopedWindow = toWindow(scoped?.window);
++  return {
++    ...(scoped &&
++      scopedWindow && { scopedWeekly: { ...scopedWindow, modelName: scoped.modelName } }),
++    session: toWindow(snapshot.session),
++    updatedAt: snapshot.updatedAt,
++    weekly: toWindow(snapshot.weekly),
++  };
++};
++
++/**
++ * Read the worker login's subscription usage the same way the desktop app does:
++ * Anthropic's usage API for a `claude auth login` session, or the rate-limit
++ * headers of one minimal request for a `claude setup-token` token. Reads the
++ * credentials file only; the CLI alone refreshes the login.
++ */
++export const readWorkerQuota = async (
++  config: WorkerConfig,
++  previous?: ClaudeCodeWorkerQuota,
++  fetchQuota: typeof fetchClaudeCodeQuota = fetchClaudeCodeQuota,
++): Promise<ClaudeCodeWorkerQuota> => {
++  try {
++    return toWorkerQuota(
++      await fetchQuota({ claudeConfigDirPath: config.configDir, env: {} }),
++      previous,
++    );
++  } catch {
++    return { ...previous, unavailable: 'error' };
++  }
++};
 diff --git a/apps/claude-code-worker/src/runTiming.test.ts b/apps/claude-code-worker/src/runTiming.test.ts
 new file mode 100644
 index 0000000000..50ea06c648
@@ -2643,10 +2989,10 @@ index 0000000000..50ea06c648
 +});
 diff --git a/apps/claude-code-worker/src/runTiming.ts b/apps/claude-code-worker/src/runTiming.ts
 new file mode 100644
-index 0000000000..e3cf674a85
+index 0000000000..04f45be800
 --- /dev/null
 +++ b/apps/claude-code-worker/src/runTiming.ts
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,132 @@
 +/**
 + * Per-run latency and prompt-cache diagnostics read from the CLI's raw
 + * stream-json. Only timestamps and token counts are kept: never content,
@@ -2660,6 +3006,8 @@ index 0000000000..e3cf674a85
 +  firstDeltaMs?: number;
 +  /** First visible answer token, from spawn. */
 +  firstTextMs?: number;
++  /** The prompt's images downloaded (or read from cache), from receiving the claim. */
++  imagesMs?: number;
 +  /** CLI ready (system init), from spawn. */
 +  initMs?: number;
 +  inputTokens?: number;
@@ -2713,6 +3061,10 @@ index 0000000000..e3cf674a85
 +    this.spawnedAt = now;
 +    this.report.preSpawnMs = now - this.startedAt;
 +    if (warmSince !== undefined) this.report.warmMs = now - warmSince;
++  }
++
++  markImagesReady(now = Date.now()) {
++    this.report.imagesMs = now - this.startedAt;
 +  }
 +
 +  /** Feed raw stdout; tolerant of chunks split mid-line and of non-JSON lines. */
@@ -2775,10 +3127,10 @@ index 0000000000..e3cf674a85
 +}
 diff --git a/apps/claude-code-worker/src/runner.test.ts b/apps/claude-code-worker/src/runner.test.ts
 new file mode 100644
-index 0000000000..e2d3eb52da
+index 0000000000..a571443135
 --- /dev/null
 +++ b/apps/claude-code-worker/src/runner.test.ts
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,382 @@
 +import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 +import os from 'node:os';
 +import path from 'node:path';
@@ -3015,6 +3367,72 @@ index 0000000000..e2d3eb52da
 +    finishes.forEach(([, body]) => expect(body).not.toHaveProperty('sessionId'));
 +  });
 +
++  it('starts the CLI while the prompt images download and writes them inline', async () => {
++    const harness = server();
++    const png = Buffer.from('89504e470d0a1a0a', 'hex');
++    const claim = testClaim();
++    claim.request.prompt = [
++      { text: 'look', type: 'text' },
++      { source: { type: 'url', url: 'https://files.example/a.png?sig=1' }, type: 'image' },
++    ];
++    let finishDownload!: () => void;
++    const fetchMock = vi.fn(
++      () =>
++        new Promise<Response>((resolve) => {
++          finishDownload = () =>
++            resolve(new Response(png, { headers: { 'content-type': 'image/png' } }));
++        }),
++    );
++    vi.stubGlobal('fetch', fetchMock);
++    const post = vi.fn(async (route: string, body: any) =>
++      route.endsWith('/heartbeat')
++        ? { leaseExpiresAt: claim.leaseExpiresAt, status: 'running' }
++        : route.endsWith('/events')
++          ? { acceptedSequence: body.events.at(-1).sequence }
++          : {},
++    );
++    const spawn = vi.fn(async (): Promise<SpawnAgentHandle> => {
++      // The process starts before the image has arrived.
++      expect(fetchMock).toHaveBeenCalledTimes(1);
++      setTimeout(() => finishDownload(), 10);
++      return {
++        events: (async function* () {
++          yield testEvent('agent_runtime_end');
++        })(),
++        exit: Promise.resolve({ code: 0, signal: null }),
++        kill: vi.fn(),
++        pid: 42,
++        sessionId: undefined,
++        stderr: new PassThrough(),
++        submitPrompt: submitPrompt('operation-1'),
++      };
++    });
++    try {
++      await runOperation(claim, {
++        api: { post } as WorkerApi,
++        config: testConfig(root),
++        mcp: harness.mcp,
++        signal: new AbortController().signal,
++        spawn,
++      });
++    } finally {
++      vi.unstubAllGlobals();
++    }
++    expect(spawn).toHaveBeenCalledTimes(1);
++    expect(submitted).toEqual([
++      {
++        key: 'operation-1',
++        prompt: [
++          { text: 'look', type: 'text' },
++          {
++            source: { data: png.toString('base64'), mediaType: 'image/png', type: 'base64' },
++            type: 'image',
++          },
++        ],
++      },
++    ]);
++  });
++
 +  it('does not equate exit zero with success when the official stream reports an error', async () => {
 +    const harness = server();
 +    const claim = testClaim();
@@ -3097,10 +3515,10 @@ index 0000000000..e2d3eb52da
 +});
 diff --git a/apps/claude-code-worker/src/runner.ts b/apps/claude-code-worker/src/runner.ts
 new file mode 100644
-index 0000000000..b11a627f01
+index 0000000000..5584780bfc
 --- /dev/null
 +++ b/apps/claude-code-worker/src/runner.ts
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,282 @@
 +import { mkdir } from 'node:fs/promises';
 +import { setTimeout as delay } from 'node:timers/promises';
 +
@@ -3118,6 +3536,7 @@ index 0000000000..b11a627f01
 +import { runRoute, WorkerApiError } from './api';
 +import { type CliPrewarmer, type CliSession, startCliSession } from './cliSession';
 +import type { WorkerConfig } from './config';
++import { imageCacheDir, resolvePromptImages } from './images';
 +import { RunLease } from './lease';
 +import { type RunFinish, RunOutbox } from './outbox';
 +import { RunTiming } from './runTiming';
@@ -3145,6 +3564,16 @@ index 0000000000..b11a627f01
 +    preparedMs: claim.timing?.preparedMs,
 +    queuedMs: claim.timing?.queuedMs,
 +  });
++  // Images download while the run is set up and the CLI starts (or a waiting one
++  // is picked up); only writing the prompt waits for them. Earlier images that
++  // later turns attach again come from the cache.
++  const prompt = resolvePromptImages(claim.request.prompt, {
++    cacheDir: imageCacheDir(config),
++  }).then((resolved) => {
++    timing.markImagesReady();
++    return resolved;
++  });
++  prompt.catch(() => {});
 +  const box = await RunOutbox.create(config.stateDir, claim);
 +  // A CLI already waiting with this turn's exact system prompt, tools and model.
 +  let session: CliSession | undefined = deps.prewarmer?.take(claim.request);
@@ -3295,7 +3724,7 @@ index 0000000000..b11a627f01
 +      timing.markSpawned(Date.now(), session.startedAt);
 +      // False means nothing was written (the waiting process is gone), so a
 +      // fresh process below still delivers this prompt exactly once.
-+      submitted = (await session.handle.submitPrompt?.(claim.request.prompt)) ?? false;
++      submitted = (await session.handle.submitPrompt?.(await prompt)) ?? false;
 +      if (!submitted) {
 +        const stale = session;
 +        session = undefined;
@@ -3318,7 +3747,7 @@ index 0000000000..b11a627f01
 +        spawn: deps.spawn,
 +      });
 +      attach(session);
-+      submitted = (await session.handle.submitPrompt?.(claim.request.prompt)) ?? false;
++      submitted = (await session.handle.submitPrompt?.(await prompt)) ?? false;
 +    }
 +    if (!submitted || !handle) throw new Error('Claude Code did not accept the prompt');
 +    for await (const event of handle.events) await append(event);
@@ -3374,10 +3803,10 @@ index 0000000000..b11a627f01
 +};
 diff --git a/apps/claude-code-worker/src/service.test.ts b/apps/claude-code-worker/src/service.test.ts
 new file mode 100644
-index 0000000000..bc07014ce2
+index 0000000000..0afbd15c15
 --- /dev/null
 +++ b/apps/claude-code-worker/src/service.test.ts
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,137 @@
 +import { mkdtemp, rm } from 'node:fs/promises';
 +import os from 'node:os';
 +import path from 'node:path';
@@ -3386,12 +3815,14 @@ index 0000000000..bc07014ce2
 +
 +import type { WorkerApi } from './api';
 +import { discoverClaudeModels, readClaudeAuthStatus } from './claudeStatus';
++import { readWorkerQuota } from './quota';
 +import { runOperation } from './runner';
 +import { serveWorker } from './service';
 +import { testClaim, testConfig } from './testUtils';
 +
 +vi.mock('./claudeStatus', () => ({ readClaudeAuthStatus: vi.fn(), discoverClaudeModels: vi.fn() }));
 +vi.mock('./runner', () => ({ runOperation: vi.fn() }));
++vi.mock('./quota', () => ({ QUOTA_REFRESH_MS: 120_000, readWorkerQuota: vi.fn() }));
 +vi.mock('@lobechat/heterogeneous-agents/builtinMcp', () => ({
 +  LobeBuiltinMcpServer: class {
 +    async start() {}
@@ -3405,6 +3836,7 @@ index 0000000000..bc07014ce2
 +    root = await mkdtemp(path.join(os.tmpdir(), 'worker-service-'));
 +    if (process.getuid) vi.spyOn(process, 'getuid').mockReturnValue(10001);
 +    vi.mocked(discoverClaudeModels).mockResolvedValue([{ id: 'default', label: 'Default' }]);
++    vi.mocked(readWorkerQuota).mockResolvedValue({});
 +  });
 +  afterEach(async () => {
 +    vi.restoreAllMocks();
@@ -3476,13 +3908,48 @@ index 0000000000..bc07014ce2
 +    shutdown.abort();
 +    await active;
 +  });
++
++  it('reports the login quota with a later heartbeat, without delaying the first', async () => {
++    vi.mocked(readClaudeAuthStatus).mockResolvedValue('logged_in');
++    const quota = {
++      session: { resetsAt: 1_800_000_000_000, usedPercent: 40 },
++      updatedAt: 1_700_000_000_000,
++      weekly: { resetsAt: null, usedPercent: 12 },
++    };
++    let release!: () => void;
++    vi.mocked(readWorkerQuota).mockReturnValue(
++      new Promise((resolve) => {
++        release = () => resolve(quota);
++      }),
++    );
++    const shutdown = new AbortController();
++    const post = vi.fn(async (route: string, _body: unknown) =>
++      route === '/claim' ? null : ({ ok: true } as any),
++    );
++    const config = { ...testConfig(root), heartbeatIntervalMs: 20 };
++    const active = serveWorker(config, { post } as unknown as WorkerApi, shutdown.signal);
++    const heartbeats = () =>
++      post.mock.calls.filter(([route]) => route === '/heartbeat').map(([, body]) => body as any);
++    try {
++      // The usage API is still answering; the heartbeat goes out without it.
++      await vi.waitFor(() => expect(heartbeats().length).toBeGreaterThanOrEqual(1));
++      expect(heartbeats()[0].capabilities.quota).toBeUndefined();
++      release();
++      await vi.waitFor(() => expect(heartbeats().at(-1).capabilities.quota).toEqual(quota));
++      // Read once per refresh interval, not once per heartbeat.
++      expect(readWorkerQuota).toHaveBeenCalledTimes(1);
++    } finally {
++      shutdown.abort();
++      await active;
++    }
++  });
 +});
 diff --git a/apps/claude-code-worker/src/service.ts b/apps/claude-code-worker/src/service.ts
 new file mode 100644
-index 0000000000..7543011baf
+index 0000000000..d4658e4dda
 --- /dev/null
 +++ b/apps/claude-code-worker/src/service.ts
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,135 @@
 +import { mkdir } from 'node:fs/promises';
 +import { setTimeout as delay } from 'node:timers/promises';
 +
@@ -3497,7 +3964,9 @@ index 0000000000..7543011baf
 +import { discoverClaudeModels, readClaudeAuthStatus } from './claudeStatus';
 +import { CliPrewarmer } from './cliSession';
 +import type { WorkerConfig } from './config';
++import { pruneImageCache } from './images';
 +import { recoverRuns } from './outbox';
++import { QUOTA_REFRESH_MS, readWorkerQuota } from './quota';
 +import { runOperation } from './runner';
 +
 +/** One worker belongs to one user. Global admission is serialized by /claim. */
@@ -3517,6 +3986,22 @@ index 0000000000..7543011baf
 +    authStatus: 'unknown',
 +    lastHeartbeat: 0,
 +  };
++  // Usage is read beside the heartbeat, never in its way: a slow usage API must
++  // not make the worker look offline.
++  let quotaReadAt = 0;
++  let quotaReading: Promise<void> | undefined;
++  const refreshQuota = () => {
++    if (quotaReading || Date.now() - quotaReadAt < QUOTA_REFRESH_MS) return;
++    quotaReadAt = Date.now();
++    quotaReading = readWorkerQuota(config, capabilities.quota)
++      .then((quota) => {
++        capabilities.quota = quota;
++      })
++      .finally(() => {
++        quotaReading = undefined;
++      });
++  };
++  void pruneImageCache(config);
 +  // Binding health must keep flowing while a long run is consuming /claim.
 +  const heartbeats = (async () => {
 +    while (!signal.aborted) {
@@ -3526,9 +4011,12 @@ index 0000000000..7543011baf
 +          capabilities.models = await discoverClaudeModels(config);
 +        } else if (health.authStatus !== 'logged_in') {
 +          capabilities.models = undefined;
++          capabilities.quota = undefined;
++          quotaReadAt = 0;
 +          // A waiting CLI started under the previous login must not serve a turn.
 +          void prewarmer.clear();
 +        }
++        if (health.authStatus === 'logged_in') refreshQuota();
 +        await api.post('/heartbeat', { authStatus: health.authStatus, capabilities }, signal);
 +        health.lastHeartbeat = Date.now();
 +      } catch {
@@ -3566,6 +4054,9 @@ index 0000000000..7543011baf
 +          if (claim) {
 +            await runOperation(claim, { api, claimMs, config, mcp, prewarmer, signal });
 +            pause = false;
++            // A turn just spent quota; show it at the next heartbeat.
++            quotaReadAt = 0;
++            void pruneImageCache(config);
 +          } else if (claimMs >= 1000) {
 +            // A server without long polling answers at once; keep its old cadence.
 +            pause = false;
@@ -3589,6 +4080,7 @@ index 0000000000..7543011baf
 +    }
 +  } finally {
 +    await heartbeats;
++    await quotaReading;
 +    await prewarmer.clear();
 +    await mcp.stop();
 +  }
@@ -4805,15 +5297,57 @@ index 0000000000..fc377ca28d
 +);
 +
 +export default app;
+diff --git a/apps/server/src/router-hono/claude-code/schema.quota.test.ts b/apps/server/src/router-hono/claude-code/schema.quota.test.ts
+new file mode 100644
+index 0000000000..b820fba853
+--- /dev/null
++++ b/apps/server/src/router-hono/claude-code/schema.quota.test.ts
+@@ -0,0 +1,30 @@
++// @vitest-environment node
++import { describe, expect, it } from 'vitest';
++
++import { workerStatusBody } from './schema';
++
++const status = (quota: unknown) => ({
++  authStatus: 'logged_in',
++  capabilities: { cliVersion: '2.1.301', protocolVersion: 1, quota },
++});
++
++describe('worker status quota', () => {
++  it('accepts the usage windows a worker reports', () => {
++    const quota = {
++      scopedWeekly: { modelName: 'Opus', resetsAt: 3000, usedPercent: 80 },
++      session: { resetsAt: 1000, usedPercent: 25 },
++      unavailable: 'credentials-expired',
++      updatedAt: 500,
++      weekly: { resetsAt: null, usedPercent: 60 },
++    };
++    expect(workerStatusBody.parse(status(quota)).capabilities.quota).toEqual(quota);
++    expect(workerStatusBody.parse(status(undefined)).capabilities.quota).toBeUndefined();
++  });
++
++  it('rejects anything beyond percentages and reset times', () => {
++    expect(() =>
++      workerStatusBody.parse(status({ session: { resetsAt: 1, usedPercent: 140 } })),
++    ).toThrow();
++    expect(() => workerStatusBody.parse(status({ email: 'someone@example.com' }))).toThrow();
++  });
++});
 diff --git a/apps/server/src/router-hono/claude-code/schema.ts b/apps/server/src/router-hono/claude-code/schema.ts
 new file mode 100644
-index 0000000000..b2ead92697
+index 0000000000..e2ff79353a
 --- /dev/null
 +++ b/apps/server/src/router-hono/claude-code/schema.ts
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,111 @@
 +import { z } from 'zod';
 +
 +const id = z.string().min(1).max(256);
++const quotaWindow = z
++  .object({
++    resetsAt: z.number().finite().nonnegative().nullable(),
++    usedPercent: z.number().finite().min(0).max(100),
++  })
++  .strict();
 +/** A claim may wait server-side for queued work instead of the worker polling. */
 +export const claimBody = z
 +  .object({ waitMs: z.number().int().min(0).max(25_000).optional() })
@@ -4830,6 +5364,18 @@ index 0000000000..b2ead92697
 +          .max(100)
 +          .optional(),
 +        protocolVersion: z.literal(1),
++        quota: z
++          .object({
++            scopedWeekly: quotaWindow.extend({ modelName: z.string().max(64) }).optional(),
++            session: quotaWindow.optional(),
++            unavailable: z
++              .enum(['credentials-expired', 'credentials-not-found', 'error', 'request-blocked'])
++              .optional(),
++            updatedAt: z.number().finite().nonnegative().optional(),
++            weekly: quotaWindow.optional(),
++          })
++          .strict()
++          .optional(),
 +      })
 +      .strict(),
 +  })
@@ -10249,10 +10795,10 @@ index 0000000000..1e6c8b9caa
 +});
 diff --git a/apps/server/src/services/claudeCode/status.ts b/apps/server/src/services/claudeCode/status.ts
 new file mode 100644
-index 0000000000..f5cd6531de
+index 0000000000..391a142b03
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/status.ts
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,33 @@
 +import { ClaudeCodeModel } from '@/database/models/claudeCode';
 +import type { LobeChatDatabase } from '@/database/type';
 +
@@ -10283,6 +10829,7 @@ index 0000000000..f5cd6531de
 +      displayName: label,
 +      id,
 +    })),
++    quota: binding.capabilities?.quota,
 +  };
 +};
 diff --git a/apps/server/src/services/claudeCode/toolBridge.test.ts b/apps/server/src/services/claudeCode/toolBridge.test.ts
@@ -11248,10 +11795,10 @@ index eb29bd5a74..a38d2d3336 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index c9754546f5..8ff7d59af7 100644
+index c9754546f5..d8ea5811bb 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
-@@ -172,6 +172,31 @@
+@@ -172,6 +172,43 @@
    "claudeCodeInstallGuide.menuNotification.title": "Claude Code CLI not found",
    "claudeCodeInstallGuide.reason": "LobeHub could not start Claude Code: {{message}}",
    "claudeCodeInstallGuide.title": "Install Claude Code CLI",
@@ -11270,7 +11817,19 @@ index c9754546f5..8ff7d59af7 100644
 +    "models": "Models",
 +    "modelsDesc": "Reported by the worker; no API key is needed. Turn this provider off to hide them from the model picker.",
 +    "modelsHidden": "This provider is off, so these models are hidden from the model picker.",
-+    "noModels": "The worker has not reported any models yet."
++    "noModels": "The worker has not reported any models yet.",
++    "quota.session": "5-hour limit",
++    "quota.weekly": "Weekly limit",
++    "quota.scopedWeekly": "Weekly limit ({{model}})",
++    "quota.remaining": "{{percent}}% left",
++    "quota.resetsAt": "Resets {{time}}",
++    "quota.updatedAt": "Usage of the worker's Claude subscription, read at {{time}}.",
++    "quota.pending": "The worker has not read the subscription usage yet.",
++    "quota.lastReading": "Showing the reading from {{time}}.",
++    "quota.unavailable.credentials-expired": "The worker's sign-in token is due for renewal; usage updates after the next chat.",
++    "quota.unavailable.credentials-not-found": "No Claude sign-in found on the worker, so usage cannot be read.",
++    "quota.unavailable.request-blocked": "Anthropic refused the usage request from this server's network.",
++    "quota.unavailable.error": "Could not read usage just now; it retries in a few minutes."
 +  },
 +  "claudeCodeServer": {
 +    "name": "Claude Code (server)",
@@ -11296,10 +11855,10 @@ index a114aa6644..bbd62ccfbb 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index b2db1dbc6c..c575e08fac 100644
+index b2db1dbc6c..d29b18e067 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
-@@ -172,6 +172,31 @@
+@@ -172,6 +172,43 @@
    "claudeCodeInstallGuide.menuNotification.title": "未找到 Claude Code CLI",
    "claudeCodeInstallGuide.reason": "LobeHub 无法启动 Claude Code：{{message}}",
    "claudeCodeInstallGuide.title": "安装 Claude Code CLI",
@@ -11318,7 +11877,19 @@ index b2db1dbc6c..c575e08fac 100644
 +    "models": "模型",
 +    "modelsDesc": "由 worker 上报，无需 API Key。关闭此服务商后，模型选择器里不再显示这些模型。",
 +    "modelsHidden": "此服务商已关闭，这些模型不会出现在模型选择器里。",
-+    "noModels": "worker 还没有上报可用模型。"
++    "noModels": "worker 还没有上报可用模型。",
++    "quota.session": "5 小时额度",
++    "quota.weekly": "每周额度",
++    "quota.scopedWeekly": "每周额度（{{model}}）",
++    "quota.remaining": "剩余 {{percent}}%",
++    "quota.resetsAt": "{{time}} 重置",
++    "quota.updatedAt": "worker 上 Claude 订阅的用量，{{time}} 读取。",
++    "quota.pending": "worker 还没有读取订阅用量。",
++    "quota.lastReading": "当前显示 {{time}} 的读数。",
++    "quota.unavailable.credentials-expired": "worker 的登录令牌待续期，下次对话后用量会更新。",
++    "quota.unavailable.credentials-not-found": "worker 上没有找到 Claude 登录，无法读取用量。",
++    "quota.unavailable.request-blocked": "Anthropic 拒绝了来自这台服务器网络的用量请求。",
++    "quota.unavailable.error": "暂时读不到用量，几分钟后会重试。"
 +  },
 +  "claudeCodeServer": {
 +    "name": "Claude Code（服务器）",
@@ -15404,10 +15975,10 @@ index 3fdc5d46d2..138c34b7ce 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index 1bdc44db33..eeae8a3ad1 100644
+index 1bdc44db33..e2dd6f4164 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
-@@ -26,6 +26,35 @@ export default {
+@@ -26,6 +26,52 @@ export default {
    'heteroAgent.antigravityQuota.error':
      'Could not query Antigravity quota. Check the device and try again.',
  
@@ -15430,6 +16001,23 @@ index 1bdc44db33..eeae8a3ad1 100644
 +  'claudeCodeProvider.modelsHidden':
 +    'This provider is off, so these models are hidden from the model picker.',
 +  'claudeCodeProvider.noModels': 'The worker has not reported any models yet.',
++  'claudeCodeProvider.quota.session': '5-hour limit',
++  'claudeCodeProvider.quota.weekly': 'Weekly limit',
++  'claudeCodeProvider.quota.scopedWeekly': 'Weekly limit ({{model}})',
++  'claudeCodeProvider.quota.remaining': '{{percent}}% left',
++  'claudeCodeProvider.quota.resetsAt': 'Resets {{time}}',
++  'claudeCodeProvider.quota.updatedAt':
++    "Usage of the worker's Claude subscription, read at {{time}}.",
++  'claudeCodeProvider.quota.pending': 'The worker has not read the subscription usage yet.',
++  'claudeCodeProvider.quota.lastReading': 'Showing the reading from {{time}}.',
++  'claudeCodeProvider.quota.unavailable.credentials-expired':
++    "The worker's sign-in token is due for renewal; usage updates after the next chat.",
++  'claudeCodeProvider.quota.unavailable.credentials-not-found':
++    'No Claude sign-in found on the worker, so usage cannot be read.',
++  'claudeCodeProvider.quota.unavailable.request-blocked':
++    "Anthropic refused the usage request from this server's network.",
++  'claudeCodeProvider.quota.unavailable.error':
++    'Could not read usage just now; it retries in a few minutes.',
 +  'claudeCodeServer.name': 'Claude Code (server)',
 +  'claudeCodeServer.checking': 'Checking your server Claude Code connection\u2026',
 +  'claudeCodeServer.disabled':
@@ -15759,11 +16347,15 @@ index 0000000000..453ec738ea
 +});
 diff --git a/packages/types/src/assistantRuntime.ts b/packages/types/src/assistantRuntime.ts
 new file mode 100644
-index 0000000000..09324dca11
+index 0000000000..ca95e55d87
 --- /dev/null
 +++ b/packages/types/src/assistantRuntime.ts
-@@ -0,0 +1,17 @@
-+import type { AssistantRuntimeBackend, ClaudeCodeAuthStatus } from './claudeCode';
+@@ -0,0 +1,23 @@
++import type {
++  AssistantRuntimeBackend,
++  ClaudeCodeAuthStatus,
++  ClaudeCodeWorkerQuota,
++} from './claudeCode';
 +
 +/** The ordinary assistant chooses an executor after preparing its context. */
 +export const resolveAssistantRuntimeBackend = (
@@ -15779,22 +16371,48 @@ index 0000000000..09324dca11
 +  /** False once the owner switched the provider off in settings: models stay out of pickers. */
 +  listed?: boolean;
 +  models: Array<{ displayName: string; id: string }>;
++  /** The worker login's subscription usage, when the worker has read it. */
++  quota?: ClaudeCodeWorkerQuota;
 +}
 diff --git a/packages/types/src/claudeCode.ts b/packages/types/src/claudeCode.ts
 new file mode 100644
-index 0000000000..9a77becfa9
+index 0000000000..68c290ba68
 --- /dev/null
 +++ b/packages/types/src/claudeCode.ts
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,62 @@
 +/** Execution belongs to the ordinary assistant; this is not an assistant type. */
 +export type AssistantRuntimeBackend = 'api' | 'claude-code';
 +
 +export type ClaudeCodeAuthStatus = 'unknown' | 'logged_in' | 'logged_out' | 'expired';
 +
++/** One subscription usage window, as the worker last read it. */
++export interface ClaudeCodeQuotaWindow {
++  /** ms epoch when the window resets, when reported. */
++  resetsAt: number | null;
++  /** Integer percent 0..100 of the window already used. */
++  usedPercent: number;
++}
++
++/** The worker login's 5-hour and weekly subscription usage. */
++export interface ClaudeCodeWorkerQuota {
++  /** A weekly window limited to one model (e.g. Opus), when the plan has one. */
++  scopedWeekly?: ClaudeCodeQuotaWindow & { modelName: string };
++  session?: ClaudeCodeQuotaWindow;
++  /**
++   * Why the latest reading failed. The windows above, if any, are the last
++   * good reading, from `updatedAt`.
++   */
++  unavailable?: 'credentials-expired' | 'credentials-not-found' | 'error' | 'request-blocked';
++  /** ms epoch of the reading the windows come from. */
++  updatedAt?: number;
++  weekly?: ClaudeCodeQuotaWindow;
++}
++
 +export interface ClaudeCodeWorkerCapabilities {
 +  cliVersion?: string;
 +  models?: Array<{ id: string; label: string }>;
 +  protocolVersion?: number;
++  quota?: ClaudeCodeWorkerQuota;
 +}
 +
 +export type ClaudeCodeRunStatus =
@@ -16276,15 +16894,60 @@ index f3dd14161d..4b89e9a593 100644
            showAbility={false}
            style={{ minWidth: 0, width: '100%' }}
            value={value}
+diff --git a/src/features/Settings/provider/detail/claudeCode/QuotaWindow.tsx b/src/features/Settings/provider/detail/claudeCode/QuotaWindow.tsx
+new file mode 100644
+index 0000000000..2f52317e0a
+--- /dev/null
++++ b/src/features/Settings/provider/detail/claudeCode/QuotaWindow.tsx
+@@ -0,0 +1,38 @@
++'use client';
++
++import type { ClaudeCodeQuotaWindow } from '@lobechat/types';
++import { Flexbox, Tag, Text } from '@lobehub/ui';
++import dayjs from 'dayjs';
++import { memo } from 'react';
++import { useTranslation } from 'react-i18next';
++
++/** Percent of the window still available; a window past its reset is full again. */
++export const remainingPercent = (window: ClaudeCodeQuotaWindow, now = Date.now()) =>
++  window.resetsAt !== null && window.resetsAt <= now ? 100 : 100 - window.usedPercent;
++
++const color = (remaining: number) =>
++  remaining <= 0 ? 'error' : remaining <= 20 ? 'warning' : 'success';
++
++/** One subscription window: what is left, and when it fills up again. */
++const QuotaWindow = memo<{ window?: ClaudeCodeQuotaWindow }>(({ window }) => {
++  const { t } = useTranslation('chat');
++  if (!window) return <Text type={'secondary'}>-</Text>;
++  const remaining = remainingPercent(window);
++  const resets = window.resetsAt !== null && window.resetsAt > Date.now();
++  return (
++    <Flexbox horizontal align={'center'} gap={8} justify={'flex-end'}>
++      <Tag color={color(remaining)}>
++        {t('claudeCodeProvider.quota.remaining', { percent: remaining })}
++      </Tag>
++      {resets && (
++        <Text type={'secondary'}>
++          {t('claudeCodeProvider.quota.resetsAt', {
++            time: dayjs(window.resetsAt).format('MM-DD HH:mm'),
++          })}
++        </Text>
++      )}
++    </Flexbox>
++  );
++});
++
++export default QuotaWindow;
 diff --git a/src/features/Settings/provider/detail/claudeCode/index.tsx b/src/features/Settings/provider/detail/claudeCode/index.tsx
 new file mode 100644
-index 0000000000..d5017470af
+index 0000000000..a796e76fd5
 --- /dev/null
 +++ b/src/features/Settings/provider/detail/claudeCode/index.tsx
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,144 @@
 +'use client';
 +
 +import { Flexbox, Tag, Text } from '@lobehub/ui';
++import dayjs from 'dayjs';
 +import { ModelProvider } from 'model-bank/modelProvider';
 +import { claudeCodeProvider } from 'model-bank/modelProviders/claude-code';
 +import { memo, type ReactNode, useEffect } from 'react';
@@ -16298,6 +16961,7 @@ index 0000000000..d5017470af
 +import { useUserStore } from '@/store/user';
 +
 +import ProviderConfig from '../../features/ProviderConfig';
++import QuotaWindow from './QuotaWindow';
 +
 +const id = ModelProvider.ClaudeCode;
 +
@@ -16331,6 +16995,25 @@ index 0000000000..d5017470af
 +
 +  const value = (node: ReactNode) => (isLoading && !data ? <SkeletonInput /> : node);
 +  const authStatus = data?.authStatus ?? 'unknown';
++  const quota = data?.quota;
++  // When the reading is old or failed, say so under the quota rows.
++  const quotaDesc = !quota
++    ? t('claudeCodeProvider.quota.pending')
++    : quota.unavailable
++      ? [
++          t(`claudeCodeProvider.quota.unavailable.${quota.unavailable}`),
++          quota.updatedAt &&
++            t('claudeCodeProvider.quota.lastReading', {
++              time: dayjs(quota.updatedAt).format('MM-DD HH:mm'),
++            }),
++        ]
++          .filter(Boolean)
++          .join(' ')
++      : quota.updatedAt
++        ? t('claudeCodeProvider.quota.updatedAt', {
++            time: dayjs(quota.updatedAt).format('HH:mm'),
++          })
++        : undefined;
 +
 +  return (
 +    <ProviderConfig
@@ -16355,6 +17038,25 @@ index 0000000000..d5017470af
 +          desc: t('claudeCodeProvider.authDesc'),
 +          label: t('claudeCodeProvider.authTitle'),
 +        },
++        {
++          children: value(<QuotaWindow window={quota?.session} />),
++          desc: quotaDesc,
++          label: t('claudeCodeProvider.quota.session'),
++        },
++        {
++          children: value(<QuotaWindow window={quota?.weekly} />),
++          label: t('claudeCodeProvider.quota.weekly'),
++        },
++        ...(quota?.scopedWeekly
++          ? [
++              {
++                children: value(<QuotaWindow window={quota.scopedWeekly} />),
++                label: t('claudeCodeProvider.quota.scopedWeekly', {
++                  model: quota.scopedWeekly.modelName,
++                }),
++              },
++            ]
++          : []),
 +        {
 +          children: value(<Text type={'secondary'}>{data?.cliVersion ?? '-'}</Text>),
 +          label: t('claudeCodeProvider.cliVersion'),

@@ -5,7 +5,7 @@
   "productionQqPatch": "18187-8d48bcdbd746aa036f0fde9f1ba934cc8ac26a14",
   "localQqBaseline": "edfe0138f7abf04aafef2b26d517aaa3e4850228",
   "sourceRevision": "auto-rebased 2026-12-04 onto upstream af3628fd",
-  "patchSha256": "2b5e17cdbda49397544ec94f09f2813e5bf8d72c891d45f7a906edab6618a6b0",
+  "patchSha256": "6a1d672de5537005008522a4cd1f3a8accc43ed206cdcf973f2298c43bf81a96",
   "officialClaudeCode": "2.1.301",
   "featureFlag": "CLAUDE_CODE_SERVER_ENABLED",
   "defaultEnabled": false,
