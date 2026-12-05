@@ -12490,7 +12490,7 @@ index eb29bd5a74..a38d2d3336 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index c9754546f5..046a3dd509 100644
+index 9015bc76ac..0a7944f3f0 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
 @@ -172,6 +172,54 @@
@@ -12549,7 +12549,7 @@ index c9754546f5..046a3dd509 100644
    "cliAuthGuide.actions.openCloudCredentials": "Update Cloud Token",
    "cliAuthGuide.actions.openDocs": "Open Sign-in Guide",
 diff --git a/locales/en-US/providers.json b/locales/en-US/providers.json
-index a114aa6644..bbd62ccfbb 100644
+index aa200df81e..f30df41a64 100644
 --- a/locales/en-US/providers.json
 +++ b/locales/en-US/providers.json
 @@ -14,6 +14,7 @@
@@ -12561,7 +12561,7 @@ index a114aa6644..bbd62ccfbb 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index b2db1dbc6c..13f0f5cd7e 100644
+index a124a7c08d..b322b95ab1 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
 @@ -172,6 +172,54 @@
@@ -12620,7 +12620,7 @@ index b2db1dbc6c..13f0f5cd7e 100644
    "cliAuthGuide.actions.openCloudCredentials": "更新云端 Token",
    "cliAuthGuide.actions.openDocs": "打开登录指南",
 diff --git a/locales/zh-CN/providers.json b/locales/zh-CN/providers.json
-index cdce5cb17a..470e757f07 100644
+index af6d184033..a219c8e88a 100644
 --- a/locales/zh-CN/providers.json
 +++ b/locales/zh-CN/providers.json
 @@ -14,6 +14,7 @@
@@ -16692,7 +16692,7 @@ index 3fdc5d46d2..138c34b7ce 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index 1bdc44db33..cb2e08cf27 100644
+index e6001b6565..dc6f0284fe 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
 @@ -26,6 +26,64 @@ export default {
@@ -16761,7 +16761,7 @@ index 1bdc44db33..cb2e08cf27 100644
    'sharePage.app.help': 'Trouble opening the app?',
    'sharePage.app.helpDescription':
 diff --git a/packages/model-bank/package.json b/packages/model-bank/package.json
-index afa88a4044..3d59acf533 100644
+index ea95f2a0d8..bde3a0ff7e 100644
 --- a/packages/model-bank/package.json
 +++ b/packages/model-bank/package.json
 @@ -12,6 +12,7 @@
@@ -16784,7 +16784,7 @@ index 0000000000..fb42e43ab4
 +// still resolve this backend while it is disabled, without advertising API models.
 +export const claudeCodeModels: AiFullModelCard[] = [];
 diff --git a/packages/model-bank/src/aiModels/index.ts b/packages/model-bank/src/aiModels/index.ts
-index 642aaad6e1..ebade9c53d 100644
+index cca6b0ab6e..93a7b3616e 100644
 --- a/packages/model-bank/src/aiModels/index.ts
 +++ b/packages/model-bank/src/aiModels/index.ts
 @@ -16,6 +16,7 @@ import { default as bedrock } from './bedrock';
@@ -16795,7 +16795,7 @@ index 642aaad6e1..ebade9c53d 100644
  import { default as cloudflare } from './cloudflare';
  import { default as cohere } from './cohere';
  import { default as cometapi } from './cometapi';
-@@ -133,6 +134,7 @@ const staticModelMap: ModelsMap = {
+@@ -134,6 +135,7 @@ const staticModelMap: ModelsMap = {
    bfl,
    cerebras,
    chatgpt,
@@ -16803,7 +16803,7 @@ index 642aaad6e1..ebade9c53d 100644
    cloudflare,
    cohere,
    cometapi,
-@@ -276,6 +278,7 @@ export { default as bedrock } from './bedrock';
+@@ -278,6 +280,7 @@ export { default as bedrock } from './bedrock';
  export { default as bfl } from './bfl';
  export { default as cerebras } from './cerebras';
  export { default as chatgpt } from './chatGPT';
@@ -16812,7 +16812,7 @@ index 642aaad6e1..ebade9c53d 100644
  export { default as cohere } from './cohere';
  export { default as cometapi } from './cometapi';
 diff --git a/packages/model-bank/src/const/modelProvider.ts b/packages/model-bank/src/const/modelProvider.ts
-index ba23a7728d..632a0aee40 100644
+index e33cc7fd7b..23b911895b 100644
 --- a/packages/model-bank/src/const/modelProvider.ts
 +++ b/packages/model-bank/src/const/modelProvider.ts
 @@ -14,6 +14,7 @@ export enum ModelProvider {
@@ -18311,10 +18311,10 @@ index 44b0cedd63..33a597ea3f 100644
 +  });
  });
 diff --git a/src/libs/providerIcon.ts b/src/libs/providerIcon.ts
-index 20e0331c23..65d98a2184 100644
+index d358538f16..bd8fb4864a 100644
 --- a/src/libs/providerIcon.ts
 +++ b/src/libs/providerIcon.ts
-@@ -1,14 +1,49 @@
+@@ -1,17 +1,53 @@
  /* eslint-disable eslint-core/no-restricted-imports -- the lazy wrapper in @/components/LobeIcons is the only importer */
  import {
 +  ClaudeCode,
@@ -18325,6 +18325,10 @@ index 20e0331c23..65d98a2184 100644
  /* eslint-enable no-restricted-imports */
 +import { type ComponentProps, createElement, memo } from 'react';
 +
+ import { registerLocalIconMappings } from './lobeIconMappings';
+ 
+ registerLocalIconMappings();
+ 
 +// The icon catalog has no provider entry for the server Claude Code backend
 +// (`claude-code`), so it would fall back to a generic glyph; its agent artwork
 +// stands in. Every other provider renders exactly as before.
@@ -18332,7 +18336,7 @@ index 20e0331c23..65d98a2184 100644
 +
 +type ProviderIconProps = ComponentProps<typeof LobeProviderIcon>;
 +type ProviderCombineProps = ComponentProps<typeof LobeProviderCombine>;
- 
++
  // Do not turn these back into `export { ... }` re-exports: with rolldown's
  // strictExecutionOrder (rolldown 1.2.12) the icon modules' init wrappers are
  // then never called in production chunks, both exports stay undefined and the
