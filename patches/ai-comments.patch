@@ -84,10 +84,10 @@ index 0000000000..d9c8f162d0
 +    }),
 +});
 diff --git a/apps/server/src/routers/lambda/index.ts b/apps/server/src/routers/lambda/index.ts
-index 0de301524c..7ecd11cdf4 100644
+index d75245eb3b..01605c89a2 100644
 --- a/apps/server/src/routers/lambda/index.ts
 +++ b/apps/server/src/routers/lambda/index.ts
-@@ -67,6 +67,7 @@ import { dashboardRouter } from './dashboard';
+@@ -68,6 +68,7 @@ import { dashboardRouter } from './dashboard';
  import { deviceRouter } from './device';
  import { deviceMetricRouter } from './deviceMetric';
  import { documentRouter } from './document';
@@ -95,7 +95,7 @@ index 0de301524c..7ecd11cdf4 100644
  import { documentCommentRouter } from './documentComment';
  import { documentLikeRouter } from './documentLike';
  import { environmentRouter } from './environment';
-@@ -187,6 +188,7 @@ export const lambdaRouter = router({
+@@ -189,6 +190,7 @@ export const lambdaRouter = router({
    device: deviceRouter,
    deviceMetric: deviceMetricRouter,
    document: documentRouter,
@@ -104,12 +104,12 @@ index 0de301524c..7ecd11cdf4 100644
    documentLike: documentLikeRouter,
    exporter: exporterRouter,
 diff --git a/locales/en-US/file.json b/locales/en-US/file.json
-index ea6a978f1b..85f470a80c 100644
+index ee6d6315d6..7a78674a2f 100644
 --- a/locales/en-US/file.json
 +++ b/locales/en-US/file.json
 @@ -295,6 +295,25 @@
-   "pageEditor.agentUnavailable.noGateway": "The Agent can't edit pages until Gateway Mode is on. Ask your admin to turn it on.",
-   "pageEditor.agentUnavailable.sandboxUnconfigured": "The Agent can't edit pages until a sandbox is configured. Ask your admin to set one up.",
+   "pageEditor.agentUnavailable.noGateway": "The agent can't edit pages until Gateway Mode is on. Ask your admin to turn it on.",
+   "pageEditor.agentUnavailable.sandboxUnconfigured": "The agent can't edit pages until a sandbox is configured. Ask your admin to set one up.",
    "pageEditor.agentUnavailable.viewDocs": "View docs",
 +  "pageEditor.aiComments.cancel": "Cancel",
 +  "pageEditor.aiComments.defaultQuestion": "Explain or comment on this passage.",
@@ -379,13 +379,13 @@ index 0000000000..1136ff3767
 +export type DocumentAiCommentItem = typeof documentAiComments.$inferSelect;
 +export type NewDocumentAiComment = typeof documentAiComments.$inferInsert;
 diff --git a/packages/locales/src/default/file.ts b/packages/locales/src/default/file.ts
-index 38e549cea7..7b6a16ea80 100644
+index 29584e5403..797071fe41 100644
 --- a/packages/locales/src/default/file.ts
 +++ b/packages/locales/src/default/file.ts
 @@ -348,6 +348,27 @@ export default {
    'pageEditor.charLimit.overDescription':
      'Changes cannot be saved while the page is over the limit. Shorten the page or upgrade your plan.',
-   'pageEditor.chooseIcon': 'Choose Icon',
+   'pageEditor.chooseIcon': 'Choose icon',
 +  'pageEditor.aiComments.cancel': 'Cancel',
 +  'pageEditor.aiComments.defaultQuestion': 'Explain or comment on this passage.',
 +  'pageEditor.aiComments.delete': 'Delete',

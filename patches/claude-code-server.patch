@@ -4702,13 +4702,13 @@ index 0000000000..35fe706c46
 +});
 diff --git a/apps/server/src/globalConfig/__tests__/claudeCodeCatalog.integration.test.ts b/apps/server/src/globalConfig/__tests__/claudeCodeCatalog.integration.test.ts
 new file mode 100644
-index 0000000000..6de6cf3330
+index 0000000000..7a550328d8
 --- /dev/null
 +++ b/apps/server/src/globalConfig/__tests__/claudeCodeCatalog.integration.test.ts
 @@ -0,0 +1,36 @@
 +import { DEFAULT_LLM_CONFIG } from '@lobechat/business-config';
 +import * as modelBank from 'model-bank';
-+import { DEFAULT_MODEL_PROVIDER_LIST } from 'model-bank/modelProviders';
++import { getDefaultModelProviderList } from 'model-bank/modelProviders';
 +import { afterEach, describe, expect, it, vi } from 'vitest';
 +
 +import { genServerAiProvidersConfig } from '../genServerAiProviderConfig';
@@ -4737,7 +4737,7 @@ index 0000000000..6de6cf3330
 +    expect(
 +      modelBank.LOBE_DEFAULT_MODEL_LIST.some(({ providerId }) => providerId === 'claude-code'),
 +    ).toBe(false);
-+    expect(DEFAULT_MODEL_PROVIDER_LIST.some(({ id }) => id === 'claude-code')).toBe(false);
++    expect(getDefaultModelProviderList().some(({ id }) => id === 'claude-code')).toBe(false);
 +    expect(DEFAULT_LLM_CONFIG).not.toHaveProperty('claude-code');
 +    expect(DEFAULT_LLM_CONFIG.openai.enabled).toBe(true);
 +  });
@@ -5901,13 +5901,13 @@ index b55cdab912..b87ae5f4f9 100644
      }),
  });
 diff --git a/apps/server/src/routers/lambda/aiProvider.ts b/apps/server/src/routers/lambda/aiProvider.ts
-index 162fb98eef..d09f1f2abb 100644
+index 2ba26fd8a0..0f3de037aa 100644
 --- a/apps/server/src/routers/lambda/aiProvider.ts
 +++ b/apps/server/src/routers/lambda/aiProvider.ts
 @@ -8,6 +8,7 @@ import {
  import { RequestTrigger } from '@lobechat/types';
  import { TRPCError } from '@trpc/server';
- import { DEFAULT_MODEL_PROVIDER_LIST } from 'model-bank/modelProviders';
+ import { getDefaultModelProviderList } from 'model-bank/modelProviders';
 +import { ModelProvider } from 'model-bank/modelProvider';
  import { z } from 'zod';
  
@@ -6082,10 +6082,10 @@ index 0000000000..071b5ff3ba
 +  }),
 +});
 diff --git a/apps/server/src/routers/lambda/index.ts b/apps/server/src/routers/lambda/index.ts
-index 427a3f8f70..0de301524c 100644
+index 64ae03819c..d75245eb3b 100644
 --- a/apps/server/src/routers/lambda/index.ts
 +++ b/apps/server/src/routers/lambda/index.ts
-@@ -58,6 +58,7 @@ import { briefRouter } from './brief';
+@@ -59,6 +59,7 @@ import { briefRouter } from './brief';
  import { canvasRouter } from './canvas';
  import { changelogRouter } from './changelog';
  import { chunkRouter } from './chunk';
@@ -6093,7 +6093,7 @@ index 427a3f8f70..0de301524c 100644
  import { comfyuiRouter } from './comfyui';
  import { composioRouter } from './composio';
  import { configRouter } from './config';
-@@ -178,6 +179,7 @@ export const lambdaRouter = router({
+@@ -180,6 +181,7 @@ export const lambdaRouter = router({
    auth: authRouter,
    tts: ttsRouter,
    chunk: chunkRouter,
@@ -11346,12 +11346,12 @@ index 0000000000..3ac614c5db
 +});
 diff --git a/apps/server/src/services/claudeCode/runtimeState.ts b/apps/server/src/services/claudeCode/runtimeState.ts
 new file mode 100644
-index 0000000000..d2e14e7973
+index 0000000000..34ec026acf
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/runtimeState.ts
 @@ -0,0 +1,99 @@
 +import { ModelProvider } from 'model-bank/modelProvider';
-+import { DEFAULT_MODEL_PROVIDER_LIST } from 'model-bank/modelProviders';
++import { getDefaultModelProviderList } from 'model-bank/modelProviders';
 +import { claudeCodeProvider } from 'model-bank/modelProviders/claude-code';
 +
 +import type {
@@ -11397,7 +11397,7 @@ index 0000000000..d2e14e7973
 +  status: ClaudeCodeStatus | undefined,
 +  config: unknown,
 +): AiProviderListItem[] => {
-+  const offered = new Set(DEFAULT_MODEL_PROVIDER_LIST.map(({ id }) => id));
++  const offered = new Set(getDefaultModelProviderList().map(({ id }) => id));
 +  const kept = list.filter((item) => item.source !== 'builtin' || offered.has(item.id));
 +  if (!status?.enabled) return kept;
 +  const row = list.find((item) => item.id === ModelProvider.ClaudeCode);
@@ -12398,10 +12398,10 @@ index cf4139feaa..a2c15c0792 100644
        } satisfies FlowControl,
        headers: options?.extraHeaders,
 diff --git a/docs/development/database-schema.dbml b/docs/development/database-schema.dbml
-index eb29bd5a74..a38d2d3336 100644
+index 8b45e4789b..a1b38d3c4d 100644
 --- a/docs/development/database-schema.dbml
 +++ b/docs/development/database-schema.dbml
-@@ -1995,6 +1995,87 @@ table chat_groups_agents {
+@@ -2004,6 +2004,87 @@ table chat_groups_agents {
    }
  }
  
@@ -12490,7 +12490,7 @@ index eb29bd5a74..a38d2d3336 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index 9015bc76ac..0a7944f3f0 100644
+index 5a84ab5813..3659af3931 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
 @@ -172,6 +172,54 @@
@@ -12546,8 +12546,8 @@ index 9015bc76ac..0a7944f3f0 100644
 +    "unavailable": "Your server Claude Code connection is unavailable. Retry after the connection is restored, or contact your administrator."
 +  },
    "clearCurrentMessages": "Clear current conversation messages",
-   "cliAuthGuide.actions.openCloudCredentials": "Update Cloud Token",
-   "cliAuthGuide.actions.openDocs": "Open Sign-in Guide",
+   "cliAuthGuide.actions.openCloudCredentials": "Update cloud token",
+   "cliAuthGuide.actions.openDocs": "Open sign-in guide",
 diff --git a/locales/en-US/providers.json b/locales/en-US/providers.json
 index aa200df81e..f30df41a64 100644
 --- a/locales/en-US/providers.json
@@ -12561,7 +12561,7 @@ index aa200df81e..f30df41a64 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index a124a7c08d..b322b95ab1 100644
+index 4ba8d6399d..8d01abeffa 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
 @@ -172,6 +172,54 @@
@@ -12768,10 +12768,10 @@ index 6933e6d588..5e5506ee61 100644
  
  /**
 diff --git a/packages/business/config/src/llm.ts b/packages/business/config/src/llm.ts
-index 101e507759..e30d490c6a 100644
+index 698691036d..e80dc0e81b 100644
 --- a/packages/business/config/src/llm.ts
 +++ b/packages/business/config/src/llm.ts
-@@ -21,6 +21,8 @@ const providerDefaults: Partial<
+@@ -22,6 +22,8 @@ const providerDefaults: Partial<
  
  const genUserLLMConfig = (): UserModelProviderConfig => {
    return Object.values(ModelProvider).reduce((config, provider) => {
@@ -16692,7 +16692,7 @@ index 3fdc5d46d2..138c34b7ce 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index e6001b6565..dc6f0284fe 100644
+index 946af226df..28b7c5dd1f 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
 @@ -26,6 +26,64 @@ export default {
@@ -16825,7 +16825,7 @@ index e33cc7fd7b..23b911895b 100644
    CometAPI = 'cometapi',
 diff --git a/packages/model-bank/src/modelProviders/claudeCode.ts b/packages/model-bank/src/modelProviders/claudeCode.ts
 new file mode 100644
-index 0000000000..1dc606a603
+index 0000000000..6419b30021
 --- /dev/null
 +++ b/packages/model-bank/src/modelProviders/claudeCode.ts
 @@ -0,0 +1,16 @@
@@ -16833,7 +16833,7 @@ index 0000000000..1dc606a603
 +
 +/**
 + * A chat execution backend, provisioned by an administrator. It deliberately
-+ * stays out of DEFAULT_MODEL_PROVIDER_LIST and has no API-key settings or
++ * stays out of getDefaultModelProviderList() and has no API-key settings or
 + * static model list: each authenticated worker reports its CLI choices.
 + */
 +export const claudeCodeProvider = {
@@ -17206,7 +17206,7 @@ index 6eb121b169..489f6fd1fb 100644
  export * from './creds';
  export * from './dashboard';
 diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
-index ecb71ca7d0..7361a72754 100644
+index 3da461e59d..fd9cdc58c9 100644
 --- a/pnpm-workspace.yaml
 +++ b/pnpm-workspace.yaml
 @@ -24,6 +24,7 @@ packages:
