@@ -4929,10 +4929,10 @@ index 0000000000..f80f375fcb
 +  });
 +});
 diff --git a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-index 1664d9c856..db915cd19d 100644
+index c8bec922af..fa2f200612 100644
 --- a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
 +++ b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-@@ -405,7 +405,7 @@ export class ServerToolTransport implements ToolTransport {
+@@ -406,7 +406,7 @@ export class ServerToolTransport implements ToolTransport {
              }),
            {
              isInterrupted: () => isOperationInterrupted(this.ctx),
@@ -5868,10 +5868,10 @@ index 53f06604ac..b261b09352 100644
  app.all('/api/device/managed/*', (c) => device.fetch(c.req.raw));
  app.all('/api/workflows', (c) => fetchWith(c, () => import('./workflows')));
 diff --git a/apps/server/src/routers/lambda/aiAgent/hetero.ts b/apps/server/src/routers/lambda/aiAgent/hetero.ts
-index b55cdab912..b87ae5f4f9 100644
+index fe3ff0a275..f44e6ec708 100644
 --- a/apps/server/src/routers/lambda/aiAgent/hetero.ts
 +++ b/apps/server/src/routers/lambda/aiAgent/hetero.ts
-@@ -34,6 +34,7 @@ import {
+@@ -37,6 +37,7 @@ import {
  } from '@/server/services/aiAgent/steerQueue/heteroControl';
  import { setHeteroPermissionMode } from '@/server/services/aiAgent/steerQueue/heteroPermissionMode';
  import { stopHeteroBackgroundTask } from '@/server/services/aiAgent/steerQueue/heteroStopTask';
@@ -5879,7 +5879,7 @@ index b55cdab912..b87ae5f4f9 100644
  import { HeterogeneousAgentService } from '@/server/services/heterogeneousAgent';
  import {
    HeteroOperationPrincipalError,
-@@ -948,6 +949,20 @@ export const heteroRouter = router({
+@@ -958,6 +959,20 @@ export const heteroRouter = router({
          workspaceId: ctx.workspaceId,
        });
  
@@ -6082,10 +6082,10 @@ index 0000000000..071b5ff3ba
 +  }),
 +});
 diff --git a/apps/server/src/routers/lambda/index.ts b/apps/server/src/routers/lambda/index.ts
-index 64ae03819c..d75245eb3b 100644
+index 5efab2f1c7..f37547c62f 100644
 --- a/apps/server/src/routers/lambda/index.ts
 +++ b/apps/server/src/routers/lambda/index.ts
-@@ -59,6 +59,7 @@ import { briefRouter } from './brief';
+@@ -61,6 +61,7 @@ import { briefRouter } from './brief';
  import { canvasRouter } from './canvas';
  import { changelogRouter } from './changelog';
  import { chunkRouter } from './chunk';
@@ -6093,7 +6093,7 @@ index 64ae03819c..d75245eb3b 100644
  import { comfyuiRouter } from './comfyui';
  import { composioRouter } from './composio';
  import { configRouter } from './config';
-@@ -180,6 +181,7 @@ export const lambdaRouter = router({
+@@ -182,6 +183,7 @@ export const lambdaRouter = router({
    auth: authRouter,
    tts: ttsRouter,
    chunk: chunkRouter,
@@ -6102,7 +6102,7 @@ index 64ae03819c..d75245eb3b 100644
    config: configRouter,
    connector: connectorRouter,
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts
-index 0a28d08900..43416091e6 100644
+index 2a01591e3b..80bac84ce1 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts
 @@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
@@ -6125,7 +6125,7 @@ index 0a28d08900..43416091e6 100644
          ...(durableHooks.length > 0 && { _hooks: durableHooks }),
          ...(appContext?.apiKeyId ? { apiKeyId: appContext.apiKeyId } : {}),
          ...(appContext?.oauthClientId ? { clientId: appContext.oauthClientId } : {}),
-@@ -386,7 +390,7 @@ export async function createOperation(
+@@ -385,7 +389,7 @@ export async function createOperation(
      let messageId: string | undefined;
      let autoStarted = false;
  
@@ -6166,10 +6166,10 @@ index 504f458fb1..37bf81f5ca 100644
      return computeDeviceContext(this.context, ...args);
    }
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts
-index ee4ccea2b6..064d5bf0af 100644
+index 5c65b9dcbb..c2cceeb9c4 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts
-@@ -117,11 +117,43 @@ export async function interruptOperation(
+@@ -121,11 +121,43 @@ export async function interruptOperation(
    operationId: string,
  ): Promise<boolean> {
    const state = await deps.coordinator.loadAgentState(operationId);
@@ -6234,7 +6234,7 @@ index cf2041c5c2..a07d7750f9 100644
        ...(params.clientProtocol === 2 && { clientProtocol: 2 as const }),
        ...(params.includeFinalState === true && { includeFinalState: true }),
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts
-index 247b9ac870..c9b1583ef8 100644
+index d6dc1f8f16..efe0b9c2df 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts
 @@ -403,7 +403,7 @@ export async function createAgentRuntime(
@@ -6597,10 +6597,10 @@ index a0a66bcd96..789184ed36 100644
      return { canUseDevice: true, reason: 'first-party' };
    }
 diff --git a/apps/server/src/services/aiAgent/index.ts b/apps/server/src/services/aiAgent/index.ts
-index 51c0b49d21..15e92d188a 100644
+index 9f2e26c4ef..c6184d1060 100644
 --- a/apps/server/src/services/aiAgent/index.ts
 +++ b/apps/server/src/services/aiAgent/index.ts
-@@ -732,6 +732,7 @@ export class AiAgentService {
+@@ -733,6 +733,7 @@ export class AiAgentService {
     * AgentRuntimeService.
     */
    runDeferredInit = async (params: {
@@ -6609,7 +6609,7 @@ index 51c0b49d21..15e92d188a 100644
      request: AgentRunInitRequest;
      state: AgentState;
 diff --git a/apps/server/src/services/aiAgent/pipeline/deferredInit.ts b/apps/server/src/services/aiAgent/pipeline/deferredInit.ts
-index f2bdd08615..dd78e542c4 100644
+index 8d4fe4cca5..af36b6aa98 100644
 --- a/apps/server/src/services/aiAgent/pipeline/deferredInit.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/deferredInit.ts
 @@ -166,9 +166,15 @@ export const runDeferredOperationInit = async (
@@ -6629,7 +6629,7 @@ index f2bdd08615..dd78e542c4 100644
  ): Promise<{ context: AgentRuntimeContext; state: Partial<AgentState> }> => {
    const ctx = await restoreRunContext(deps, state, request);
    ctx.shareGate = await resolveShareGate(
-@@ -189,29 +195,31 @@ export const runDeferredOperationInit = async (
+@@ -190,29 +196,31 @@ export const runDeferredOperationInit = async (
      !!request.resumeApprovals?.length ||
      !!request.resumeToolResult;
  
@@ -6685,7 +6685,7 @@ index f2bdd08615..dd78e542c4 100644
    const { discovery, initialContext, prep } = await traceSendStage('operation_init', () =>
      runOperationInit(
 diff --git a/apps/server/src/services/aiAgent/pipeline/execTurn.ts b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
-index 0e89fcee48..4cd927d673 100644
+index f5e9f9f2f5..953f6b53b3 100644
 --- a/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 @@ -27,6 +27,10 @@ import type { AgentConfigWithId } from '@/server/services/agent';
@@ -6699,7 +6699,7 @@ index 0e89fcee48..4cd927d673 100644
  import type { ComposioService } from '@/server/services/composio';
  import { DocumentService } from '@/server/services/document';
  import {
-@@ -369,6 +373,8 @@ export const execAgentTurn = async (
+@@ -370,6 +374,8 @@ export const execAgentTurn = async (
      userId: deps.userId,
    });
  
@@ -6708,7 +6708,7 @@ index 0e89fcee48..4cd927d673 100644
    let resumeParentMessage: Awaited<ReturnType<MessageModel['findById']>>;
  
    // `resumeApproval` implies the same "load parent message + skip user
-@@ -607,6 +613,17 @@ export const execAgentTurn = async (
+@@ -608,6 +614,17 @@ export const execAgentTurn = async (
      topicId,
    } = turn;
  
@@ -6726,7 +6726,7 @@ index 0e89fcee48..4cd927d673 100644
    // Shared context for the extracted execAgent pipeline stages
    // (`pipeline/*`). Built after the turn rows exist so every stage sees the
    // persisted anchors; `agentConfig` stays the same mutable object so stage
-@@ -803,7 +820,7 @@ export const execAgentTurn = async (
+@@ -804,7 +821,7 @@ export const execAgentTurn = async (
      approvalOwnerAssistantId,
      approvedToolEntries,
      attachedFileIds,
@@ -6735,7 +6735,7 @@ index 0e89fcee48..4cd927d673 100644
      disableSelfFeedbackIntentTool: params.disableSelfFeedbackIntentTool,
      disableTools: params.disableTools,
      ephemeralUserMessage,
-@@ -816,15 +833,15 @@ export const execAgentTurn = async (
+@@ -817,15 +834,15 @@ export const execAgentTurn = async (
      functionTools,
      globalMemoryEnabled,
      hasMentionedAgents,
@@ -6755,7 +6755,7 @@ index 0e89fcee48..4cd927d673 100644
      resumeApproval,
      resumeApprovalPlugin,
      resumeApprovals,
-@@ -834,7 +851,7 @@ export const execAgentTurn = async (
+@@ -835,7 +852,7 @@ export const execAgentTurn = async (
      runAttachments,
      selectedSkillIds,
      selectedToolIds,
@@ -6764,7 +6764,7 @@ index 0e89fcee48..4cd927d673 100644
      viewedGoal: appContext?.viewedGoal,
    });
  
-@@ -925,7 +942,7 @@ export const execAgentTurn = async (
+@@ -926,7 +943,7 @@ export const execAgentTurn = async (
  
    // 19. Create the operation via AgentRuntimeService, persist the reconnect
    // marker, and mint the gateway token (see `pipeline/startOperation`).
@@ -6773,7 +6773,7 @@ index 0e89fcee48..4cd927d673 100644
      startOperation(
        {
          agentRuntimeService: deps.agentRuntimeService,
-@@ -947,7 +964,7 @@ export const execAgentTurn = async (
+@@ -948,7 +965,7 @@ export const execAgentTurn = async (
          approvalSourceOperationId,
          approvalSourceToolMessageIds,
          autoSkillIds,
@@ -6782,7 +6782,7 @@ index 0e89fcee48..4cd927d673 100644
          onOperationCreated,
          markTopicRunning: params.markTopicRunning,
          // From here the run's completion releases the slot and settles the
-@@ -995,5 +1012,33 @@ export const execAgentTurn = async (
+@@ -996,5 +1013,33 @@ export const execAgentTurn = async (
        },
      ),
    );
@@ -6818,10 +6818,10 @@ index 0e89fcee48..4cd927d673 100644
 +  return result;
  };
 diff --git a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
-index a89888b536..3d933df1cc 100644
+index 1088a0ae06..a0f65fee55 100644
 --- a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
-@@ -653,14 +653,21 @@ export const prepareOperation = async (
+@@ -654,14 +654,21 @@ export const prepareOperation = async (
    // gates. manifestMap is intentionally broader for discovery and must not
    // by itself authorize a tool in chat/custom mode or without function calls.
    const historicalActivatedToolIds = extractActivatedToolIdsFromMessages(allMessages) ?? [];
@@ -6919,7 +6919,7 @@ index 0000000000..4571eaf378
 +  });
 +});
 diff --git a/apps/server/src/services/aiAgent/pipeline/turnSetup.ts b/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
-index a22b7d93b0..767c430a53 100644
+index 1ec22f7c9a..4765fd6355 100644
 --- a/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
 @@ -31,6 +31,7 @@ import { resolveModelExtendParamsForUser } from '@/server/modules/AgentRuntime/a
@@ -12398,10 +12398,10 @@ index cf4139feaa..a2c15c0792 100644
        } satisfies FlowControl,
        headers: options?.extraHeaders,
 diff --git a/docs/development/database-schema.dbml b/docs/development/database-schema.dbml
-index 8b45e4789b..a1b38d3c4d 100644
+index 3ad1fbfa39..842db2fcf5 100644
 --- a/docs/development/database-schema.dbml
 +++ b/docs/development/database-schema.dbml
-@@ -2004,6 +2004,87 @@ table chat_groups_agents {
+@@ -2060,6 +2060,87 @@ table chat_groups_agents {
    }
  }
  
@@ -12490,10 +12490,10 @@ index 8b45e4789b..a1b38d3c4d 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index 5a84ab5813..3659af3931 100644
+index a3b75f46d8..2d8db37c5a 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
-@@ -172,6 +172,54 @@
+@@ -193,6 +193,54 @@
    "claudeCodeInstallGuide.menuNotification.title": "Claude Code CLI not found",
    "claudeCodeInstallGuide.reason": "LobeHub could not start Claude Code: {{message}}",
    "claudeCodeInstallGuide.title": "Install Claude Code CLI",
@@ -12561,10 +12561,10 @@ index aa200df81e..f30df41a64 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index 4ba8d6399d..8d01abeffa 100644
+index cdd657d5b8..9b8786349f 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
-@@ -172,6 +172,54 @@
+@@ -193,6 +193,54 @@
    "claudeCodeInstallGuide.menuNotification.title": "未找到 Claude Code CLI",
    "claudeCodeInstallGuide.reason": "LobeHub 无法启动 Claude Code：{{message}}",
    "claudeCodeInstallGuide.title": "安装 Claude Code CLI",
@@ -12734,10 +12734,10 @@ index 5f04a2a1ad..91b5c0af65 100644
          // subscription — only THIS op's terminal (or one with no operationId,
          // legacy gateway) is terminal here. Mirrors v1 exactly.
 diff --git a/packages/agent-runtime/src/agents/GeneralChatAgent.ts b/packages/agent-runtime/src/agents/GeneralChatAgent.ts
-index 27bf891b8d..1f9029e2c6 100644
+index 62f99f752b..dfa2ae29e8 100644
 --- a/packages/agent-runtime/src/agents/GeneralChatAgent.ts
 +++ b/packages/agent-runtime/src/agents/GeneralChatAgent.ts
-@@ -187,7 +187,7 @@ export class GeneralChatAgent implements Agent {
+@@ -188,7 +188,7 @@ export class GeneralChatAgent implements Agent {
     * Combines user's global config with tool's own config
     * Returns [toolsNeedingIntervention, toolsToExecute]
     */
@@ -12747,7 +12747,7 @@ index 27bf891b8d..1f9029e2c6 100644
      state: AgentState,
    ): Promise<[ChatToolPayload[], ChatToolPayload[]]> {
 diff --git a/packages/agent-runtime/src/types/state.ts b/packages/agent-runtime/src/types/state.ts
-index 6933e6d588..5e5506ee61 100644
+index a3bc4f74a6..ff8201ed36 100644
 --- a/packages/agent-runtime/src/types/state.ts
 +++ b/packages/agent-runtime/src/types/state.ts
 @@ -18,6 +18,7 @@ import type {
@@ -14745,10 +14745,10 @@ index fbe3f55fc4..2f94016164 100644
      ),
    });
 diff --git a/packages/database/src/models/user.ts b/packages/database/src/models/user.ts
-index 6db2a55940..8bf6d60e98 100644
+index 8d1bf0f842..cbc5c6c43a 100644
 --- a/packages/database/src/models/user.ts
 +++ b/packages/database/src/models/user.ts
-@@ -101,6 +101,29 @@ interface LastActiveAtTransition {
+@@ -103,6 +103,29 @@ interface LastActiveAtTransition {
    userCreatedAt: Date;
  }
  
@@ -14778,7 +14778,7 @@ index 6db2a55940..8bf6d60e98 100644
  export class UserModel {
    private userId: string;
    private db: LobeChatDatabase;
-@@ -1004,12 +1027,7 @@ export class UserModel {
+@@ -1016,12 +1039,7 @@ export class UserModel {
      db: LobeChatDatabase,
      options: ListUsersForMemoryExtractorOptions = {},
    ) => {
@@ -14792,7 +14792,7 @@ index 6db2a55940..8bf6d60e98 100644
  
      const whitelistCondition =
        options.whitelist && options.whitelist.length > 0
-@@ -1021,7 +1039,7 @@ export class UserModel {
+@@ -1033,7 +1051,7 @@ export class UserModel {
      return db.query.users.findMany({
        columns: { createdAt: true, id: true },
        limit: options.limit,
@@ -14801,7 +14801,7 @@ index 6db2a55940..8bf6d60e98 100644
        where,
      });
    };
-@@ -1030,12 +1048,7 @@ export class UserModel {
+@@ -1042,12 +1060,7 @@ export class UserModel {
      db: LobeChatDatabase,
      options: ListUsersForHourlyMemoryExtractorOptions = {},
    ) => {
@@ -14815,7 +14815,7 @@ index 6db2a55940..8bf6d60e98 100644
  
      const whitelistCondition =
        options.whitelist && options.whitelist.length > 0
-@@ -1074,7 +1087,7 @@ export class UserModel {
+@@ -1086,7 +1099,7 @@ export class UserModel {
            hasChattedTopicCondition,
          ),
        )
@@ -16692,7 +16692,7 @@ index 3fdc5d46d2..138c34b7ce 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index 946af226df..28b7c5dd1f 100644
+index 6eff91a42b..511d296acd 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
 @@ -26,6 +26,64 @@ export default {
@@ -17186,7 +17186,7 @@ index 0000000000..ece950d102
 +  toolCallId: string;
 +}
 diff --git a/packages/types/src/index.ts b/packages/types/src/index.ts
-index 6eb121b169..489f6fd1fb 100644
+index 14f88936eb..82c7e1ffdd 100644
 --- a/packages/types/src/index.ts
 +++ b/packages/types/src/index.ts
 @@ -15,6 +15,7 @@ export * from './aiChat';
@@ -17227,10 +17227,10 @@ index 0000000000..be8af1c938
 +
 +export const POST = (request: Request) => app.fetch(request);
 diff --git a/src/features/AgentProfileCard/AgentProfilePopup.tsx b/src/features/AgentProfileCard/AgentProfilePopup.tsx
-index 098239c752..1de2c63d93 100644
+index 23223e1642..11c52d62a3 100644
 --- a/src/features/AgentProfileCard/AgentProfilePopup.tsx
 +++ b/src/features/AgentProfileCard/AgentProfilePopup.tsx
-@@ -201,6 +201,7 @@ const AgentProfilePopup = memo<AgentProfilePopupProps>(
+@@ -203,6 +203,7 @@ const AgentProfilePopup = memo<AgentProfilePopupProps>(
            <Flexbox className={styles.section} gap={4}>
              <div className={styles.sectionTitle}>{t('groupSidebar.agentProfile.model')}</div>
              <ModelSelect
@@ -17530,18 +17530,18 @@ index bd5a5c490e..7cde0b23fd 100644
            requiredAbilities={['functionCall']}
            value={target}
 diff --git a/src/features/ModelSelect/index.tsx b/src/features/ModelSelect/index.tsx
-index 7545ed0f7b..fb80f69aeb 100644
+index b02be6dbcd..b126a94a91 100644
 --- a/src/features/ModelSelect/index.tsx
 +++ b/src/features/ModelSelect/index.tsx
-@@ -18,6 +18,7 @@ import { useTranslation } from 'react-i18next';
- import { useBusinessModelListGuard } from '@/business/client/hooks/useBusinessModelListGuard';
+@@ -19,6 +19,7 @@ import { useBusinessModelListGuard } from '@/business/client/hooks/useBusinessMo
  import { ModelIcon } from '@/components/LobeIcons';
  import { ModelItemRender, ProviderItemRender, TAG_CLASSNAME } from '@/components/ModelSelect';
+ import { ICON_SIZE } from '@/const/iconSize';
 +import { useClaudeCodeModels } from '@/hooks/useClaudeCodeModels';
  import { aiProviderSelectors, useAiInfraStore } from '@/store/aiInfra';
  import { densityVars } from '@/styles/densityVars';
  import { type EnabledProviderWithModels } from '@/types/aiProvider';
-@@ -106,6 +107,13 @@ interface ModelSelectProps extends Pick<
+@@ -107,6 +108,13 @@ interface ModelSelectProps extends Pick<
    | 'variant'
  > {
    defaultValue?: { model: string; provider?: string };
@@ -17555,7 +17555,7 @@ index 7545ed0f7b..fb80f69aeb 100644
    initialWidth?: boolean;
    modelType?: 'asr' | 'chat' | 'embedding';
    onChange?: (props: { model: string; provider: string }) => void;
-@@ -136,19 +144,24 @@ const ModelSelect = memo<ModelSelectProps>(
+@@ -137,19 +145,24 @@ const ModelSelect = memo<ModelSelectProps>(
      style,
      variant,
      initialWidth = false,
@@ -18386,10 +18386,10 @@ index 7baee8b783..6b917f5588 100644
  export interface MessageListQueryContext {
    agentId?: string | null;
 diff --git a/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx b/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
-index d2e27c8508..c3d5929734 100644
+index 26caac9449..e7b04ea968 100644
 --- a/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
 +++ b/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
-@@ -18,6 +18,8 @@ import { FORM_STYLE } from '@/const/layoutTokens';
+@@ -19,6 +19,8 @@ import { FORM_STYLE } from '@/const/layoutTokens';
  import AgentDriverSelect from '@/features/AgentDriver';
  import ReasoningEffortSelect from '@/features/ModelSelect/ReasoningEffortSelect';
  import ModelSwitchPanel from '@/features/ModelSwitchPanel';
@@ -18398,7 +18398,7 @@ index d2e27c8508..c3d5929734 100644
  import { useEnabledChatModels } from '@/hooks/useEnabledChatModels';
  import { usePermission } from '@/hooks/usePermission';
  import { useAgentStore } from '@/store/agent';
-@@ -36,17 +38,29 @@ const EngineEditor = memo(() => {
+@@ -37,17 +39,29 @@ const EngineEditor = memo(() => {
    const shareModelExempt = useAgentStore(
      agentByIdSelectors.isAgentShareModelRestrictionExemptById(agentId),
    );
@@ -18433,7 +18433,7 @@ index d2e27c8508..c3d5929734 100644
    const heterogeneousProvider = config?.agencyConfig?.heterogeneousProvider;
    const driverName = heterogeneousProvider
      ? HETEROGENEOUS_TYPE_LABELS[heterogeneousProvider.type]
-@@ -101,7 +115,7 @@ const EngineEditor = memo(() => {
+@@ -102,7 +116,7 @@ const EngineEditor = memo(() => {
                        placement={'bottomRight'}
                        provider={config?.provider}
                        notice={
@@ -18442,7 +18442,7 @@ index d2e27c8508..c3d5929734 100644
                            <Alert
                              showIcon
                              title={t('share.settings.modelRestriction.title', { ns: 'agent' })}
-@@ -110,7 +124,13 @@ const EngineEditor = memo(() => {
+@@ -111,7 +125,13 @@ const EngineEditor = memo(() => {
                                ns: 'agent',
                              })}
                            />
@@ -18457,20 +18457,20 @@ index d2e27c8508..c3d5929734 100644
                        }
                        onModelChange={async (value) => {
                          if (canEdit) await updateAgentConfigById(agentId, value);
-@@ -118,7 +138,7 @@ const EngineEditor = memo(() => {
+@@ -119,7 +139,7 @@ const EngineEditor = memo(() => {
                      >
                        <Button disabled={!canEdit}>
-                         <ModelIcon model={config?.model} size={20} />
+                         <ModelIcon model={config?.model} size={ICON_SIZE.xl} />
 -                        {selectedModel?.displayName || config?.model}
 +                        {selectedModelName}
-                         <ChevronDown size={14} />
+                         <ChevronDown size="1em" />
                        </Button>
                      </ModelSwitchPanel>
 diff --git a/src/routes/(main)/agent/profile/features/ProfileEditor/HeterogeneousAgentStatusCard.tsx b/src/routes/(main)/agent/profile/features/ProfileEditor/HeterogeneousAgentStatusCard.tsx
-index 754dab1df5..2ecd27a228 100644
+index c53b03e82f..1dedf4b348 100644
 --- a/src/routes/(main)/agent/profile/features/ProfileEditor/HeterogeneousAgentStatusCard.tsx
 +++ b/src/routes/(main)/agent/profile/features/ProfileEditor/HeterogeneousAgentStatusCard.tsx
-@@ -878,6 +878,7 @@ const CliHeterogeneousAgentStatusCard = memo<HeterogeneousAgentStatusCardProps>(
+@@ -877,6 +877,7 @@ const CliHeterogeneousAgentStatusCard = memo<HeterogeneousAgentStatusCardProps>(
                  {t('heterogeneousStatus.apiMode.model')}
                </Text>
                <ModelSelect
@@ -18478,7 +18478,7 @@ index 754dab1df5..2ecd27a228 100644
                  initialWidth
                  disabled={!canEdit || !apiModeAvailable}
                  placeholder={t('heterogeneousStatus.apiMode.modelPlaceholder')}
-@@ -921,6 +922,7 @@ const CliHeterogeneousAgentStatusCard = memo<HeterogeneousAgentStatusCardProps>(
+@@ -920,6 +921,7 @@ const CliHeterogeneousAgentStatusCard = memo<HeterogeneousAgentStatusCardProps>(
                </Text>
                <Flexbox gap={4} style={{ flex: 1, minWidth: 0 }}>
                  <ModelSelect
@@ -18930,7 +18930,7 @@ index 9274a3b126..9aa07f4897 100644
      // A cold/GC'd run still uses the card's captured context, never the active tab.
      const operationAlive = !!operation;
 diff --git a/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts b/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts
-index f5ba66feb2..7e91ddcaa9 100644
+index cd714d45c2..4adfb435b2 100644
 --- a/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts
 +++ b/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts
 @@ -64,6 +64,7 @@ import {
@@ -18941,7 +18941,7 @@ index f5ba66feb2..7e91ddcaa9 100644
  import { buildRunLifecycle } from '@/store/chat/slices/agentRun/actions/lifecycle/buildRunLifecycle';
  import {
    drainQueuedTurn,
-@@ -435,10 +436,11 @@ export class ConversationLifecycleActionImpl {
+@@ -436,10 +437,11 @@ export class ConversationLifecycleActionImpl {
      let { agencyConfig } = topicBinding;
      const isGatewayMode =
        this.#get().isGatewayModeEnabled(agentId) || pageConversationNeedsGateway(context);
@@ -18954,7 +18954,7 @@ index f5ba66feb2..7e91ddcaa9 100644
        context,
        directMentionRoute: !!directMentionRoute && !(agentId === ownerAgentId && firstSendWorktree),
        isGatewayMode,
-@@ -451,15 +453,13 @@ export class ConversationLifecycleActionImpl {
+@@ -452,15 +454,13 @@ export class ConversationLifecycleActionImpl {
      const { inheritedTopic, newTopicProject, stagedDirectory, stagedProjectId } = projectRun;
      if (stagedDirectory) consumePendingTopicRepos(ownerAgentId); // a cloud repo pick conflicts
  
@@ -18977,7 +18977,7 @@ index f5ba66feb2..7e91ddcaa9 100644
      const runtimeType = selectRuntimeType({
        boundDeviceId: agencyConfig?.boundDeviceId,
        executionTarget: agencyConfig?.executionTarget,
-@@ -470,6 +470,7 @@ export class ConversationLifecycleActionImpl {
+@@ -471,6 +471,7 @@ export class ConversationLifecycleActionImpl {
        // started server-side via runTask) pass `forceRuntime` to override
        // the agent's local/cloud preference.
        parentRuntime: forceRuntime,
