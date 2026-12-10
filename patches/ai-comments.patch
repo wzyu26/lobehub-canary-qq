@@ -84,10 +84,10 @@ index 0000000000..d9c8f162d0
 +    }),
 +});
 diff --git a/apps/server/src/routers/lambda/index.ts b/apps/server/src/routers/lambda/index.ts
-index d75245eb3b..01605c89a2 100644
+index f37547c62f..ffc7e3eec1 100644
 --- a/apps/server/src/routers/lambda/index.ts
 +++ b/apps/server/src/routers/lambda/index.ts
-@@ -68,6 +68,7 @@ import { dashboardRouter } from './dashboard';
+@@ -70,6 +70,7 @@ import { dashboardRouter } from './dashboard';
  import { deviceRouter } from './device';
  import { deviceMetricRouter } from './deviceMetric';
  import { documentRouter } from './document';
@@ -95,7 +95,7 @@ index d75245eb3b..01605c89a2 100644
  import { documentCommentRouter } from './documentComment';
  import { documentLikeRouter } from './documentLike';
  import { environmentRouter } from './environment';
-@@ -189,6 +190,7 @@ export const lambdaRouter = router({
+@@ -191,6 +192,7 @@ export const lambdaRouter = router({
    device: deviceRouter,
    deviceMetric: deviceMetricRouter,
    document: documentRouter,
@@ -104,10 +104,10 @@ index d75245eb3b..01605c89a2 100644
    documentLike: documentLikeRouter,
    exporter: exporterRouter,
 diff --git a/locales/en-US/file.json b/locales/en-US/file.json
-index ee6d6315d6..7a78674a2f 100644
+index 24f9fe1a7f..8f90f1bc6f 100644
 --- a/locales/en-US/file.json
 +++ b/locales/en-US/file.json
-@@ -295,6 +295,25 @@
+@@ -329,6 +329,25 @@
    "pageEditor.agentUnavailable.noGateway": "The agent can't edit pages until Gateway Mode is on. Ask your admin to turn it on.",
    "pageEditor.agentUnavailable.sandboxUnconfigured": "The agent can't edit pages until a sandbox is configured. Ask your admin to set one up.",
    "pageEditor.agentUnavailable.viewDocs": "View docs",
@@ -134,10 +134,10 @@ index ee6d6315d6..7a78674a2f 100644
    "pageEditor.autoSaveMessage": "Your page is saved automatically. No need to save manually.",
    "pageEditor.charLimit.blockedDescription": "Changes are not saved. Shorten the page or upgrade your plan to keep editing.",
 diff --git a/locales/zh-CN/file.json b/locales/zh-CN/file.json
-index 257d0db5cc..f439004f4f 100644
+index 4c6286150c..a9e3fcb80e 100644
 --- a/locales/zh-CN/file.json
 +++ b/locales/zh-CN/file.json
-@@ -295,6 +295,25 @@
+@@ -329,6 +329,25 @@
    "pageEditor.agentUnavailable.noGateway": "开启 Gateway 模式后，Agent 才能编辑页面。请联系管理员开启。",
    "pageEditor.agentUnavailable.sandboxUnconfigured": "配置沙箱后，Agent 才能编辑页面。请联系管理员配置。",
    "pageEditor.agentUnavailable.viewDocs": "查看文档",
@@ -379,10 +379,10 @@ index 0000000000..1136ff3767
 +export type DocumentAiCommentItem = typeof documentAiComments.$inferSelect;
 +export type NewDocumentAiComment = typeof documentAiComments.$inferInsert;
 diff --git a/packages/locales/src/default/file.ts b/packages/locales/src/default/file.ts
-index 29584e5403..797071fe41 100644
+index da1029a0cf..c6f182bac8 100644
 --- a/packages/locales/src/default/file.ts
 +++ b/packages/locales/src/default/file.ts
-@@ -348,6 +348,27 @@ export default {
+@@ -384,6 +384,27 @@ export default {
    'pageEditor.charLimit.overDescription':
      'Changes cannot be saved while the page is over the limit. Shorten the page or upgrade your plan.',
    'pageEditor.chooseIcon': 'Choose icon',
@@ -1857,7 +1857,7 @@ index 43a335b317..1ba156d90e 100644
                  />
                )}
 diff --git a/src/features/PageEditor/PageEditor.tsx b/src/features/PageEditor/PageEditor.tsx
-index ebcfe1abc4..dd183a238b 100644
+index 13073813ed..265672b8e4 100644
 --- a/src/features/PageEditor/PageEditor.tsx
 +++ b/src/features/PageEditor/PageEditor.tsx
 @@ -5,6 +5,7 @@ import { cssVar, Flexbox } from '@lobehub/ui';
@@ -1865,10 +1865,10 @@ index ebcfe1abc4..dd183a238b 100644
  import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
  
 +import { useActiveWorkspaceId } from '@/business/client/hooks/useActiveWorkspaceId';
+ import PageEditorSkeleton from '@/components/Skeleton/PageEditor';
  import type { ComposerTarget } from '@/features/Conversation/types';
  import CharLimitBanner from '@/features/EditorCanvas/CharLimitBanner';
- import DiffAllToolbar from '@/features/EditorCanvas/DiffAllToolbar';
-@@ -16,6 +17,8 @@ import { pageActions } from '@/store/page';
+@@ -17,6 +18,8 @@ import { pageActions } from '@/store/page';
  import { isMobileSurface } from '@/utils/mobileSurface';
  import { StyleSheet } from '@/utils/styles';
  
@@ -1877,7 +1877,7 @@ index ebcfe1abc4..dd183a238b 100644
  import { focusEditorAtBlankPoint } from './blankAreaClick';
  import CollabBlockedBanner from './collab/CollabBlockedBanner';
  import { usePageCollabEligible, usePageCollabEnabled } from './collab/usePageCollab';
-@@ -152,6 +155,8 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -154,6 +157,8 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
    const { askCopilotTarget, header, fullWidthHeader, rightPanel } = props;
    const showRightPanel = rightPanel !== false;
    const mobile = isMobileSurface();
@@ -1886,7 +1886,7 @@ index ebcfe1abc4..dd183a238b 100644
    const editable = usePageEditable();
    const editor = usePageEditorStore((s) => s.editor);
    const documentId = usePageEditorStore((s) => s.documentId);
-@@ -437,14 +442,25 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -439,14 +444,25 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
    // Comment state is hosted above every surface that reads it: the header's
    // toggle, the list below the body and the panel beside it share one set of
    // caches, and the panel's cards follow the body pane's scroll.
@@ -1920,7 +1920,7 @@ index ebcfe1abc4..dd183a238b 100644
    );
  
    if (fullWidthHeader) {
-@@ -453,7 +469,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -455,7 +471,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
          {headerSlot}
          <Flexbox horizontal flex={1} style={{ minHeight: 0 }} width={'100%'}>
            {editorPane}
@@ -1929,7 +1929,7 @@ index ebcfe1abc4..dd183a238b 100644
            {showRightPanel && <RightPanel />}
          </Flexbox>
        </Flexbox>,
-@@ -468,7 +484,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -470,7 +486,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
        width={'100%'}
      >
        {editorPane}
