@@ -17505,6 +17505,841 @@ index 47b7b03169..a4c0d5a9d9 100644
      isGroupContext,
      isHeterogeneousAgent,
      isModelDisabled,
+diff --git a/src/features/DeviceManager/AgentRuntimes/AntigravityLogin.tsx b/src/features/DeviceManager/AgentRuntimes/AntigravityLogin.tsx
+new file mode 100644
+index 0000000000..abf57c15bb
+--- /dev/null
++++ b/src/features/DeviceManager/AgentRuntimes/AntigravityLogin.tsx
+@@ -0,0 +1,247 @@
++'use client';
++
++import type { DeviceListItem } from '@lobechat/types';
++import { Button, Flexbox, InputPassword, Tag, Text } from '@lobehub/ui';
++import { memo, useEffect, useMemo, useRef, useState } from 'react';
++import { useTranslation } from 'react-i18next';
++
++import { useClientDataSWR } from '@/libs/swr';
++import { canHostTerminal } from '@/store/device';
++
++import { useCanOperateDevice } from '../useCanEditDevice';
++import {
++  AgyLoginError,
++  checkAgyLogin,
++  deviceTransport,
++  type PendingAgyLogin,
++  startAgyLogin,
++} from './antigravityLogin';
++
++const TEXT = {
++  en: {
++    cancel: 'Cancel',
++    checking: 'Checking sign-in…',
++    codePlaceholder: 'Paste the code or the whole page address',
++    failed: 'Sign-in failed',
++    hint: 'Sign in with Google on the page that opens, then paste the code it shows here.',
++    open: 'Open the Google sign-in page',
++    preparing: 'Starting agy on the device…',
++    recheck: 'Check again',
++    relogin: 'Sign in again',
++    signIn: 'Sign in',
++    signedIn: 'Signed in',
++    signedOut: 'Not signed in',
++    submit: 'Submit',
++    succeeded: 'Signed in',
++    unknown: 'Sign-in status unknown',
++    verifying: 'Signing in…',
++  },
++  zh: {
++    cancel: '取消',
++    checking: '正在检查登录状态…',
++    codePlaceholder: '粘贴验证码，或整条页面地址',
++    failed: '登录失败',
++    hint: '在打开的页面用 Google 账号登录，再把页面上显示的验证码粘贴到这里。',
++    open: '打开 Google 登录页',
++    preparing: '正在设备上启动 agy…',
++    recheck: '重新检查',
++    relogin: '重新登录',
++    signIn: '登录',
++    signedIn: '已登录',
++    signedOut: '未登录',
++    submit: '提交',
++    succeeded: '登录成功',
++    unknown: '登录状态未知',
++    verifying: '正在登录…',
++  },
++};
++
++type Flow =
++  | { kind: 'idle' }
++  | { kind: 'starting' }
++  | { kind: 'awaiting'; url: string }
++  | { kind: 'submitting'; url: string }
++  | { error: string; kind: 'failed' }
++  | { kind: 'succeeded' };
++
++const messageOf = (error: unknown, fallback: string) =>
++  error instanceof AgyLoginError || error instanceof Error ? error.message || fallback : fallback;
++
++/**
++ * Sign the device's Antigravity CLI in from the device page. The device runs
++ * the unmodified `agy login --no-browser`; this shows the Google link it
++ * prints and types the pasted code back into it (see `antigravityLogin.ts`).
++ * Shown only to someone allowed to open a terminal on the device, which is the
++ * permission every step uses server-side.
++ */
++const AntigravityLogin = memo<{ device: DeviceListItem }>(({ device }) => {
++  const { i18n } = useTranslation();
++  const text = i18n.language?.toLowerCase().startsWith('zh') ? TEXT.zh : TEXT.en;
++  const canOperate = useCanOperateDevice()(device) && canHostTerminal(device);
++  const transport = useMemo(() => deviceTransport(device.scope), [device.scope]);
++
++  const [flow, setFlow] = useState<Flow>({ kind: 'idle' });
++  const [code, setCode] = useState('');
++  const pending = useRef<PendingAgyLogin | undefined>(undefined);
++  const abort = useRef<AbortController | undefined>(undefined);
++
++  // End a sign-in left open when the page goes away.
++  useEffect(
++    () => () => {
++      abort.current?.abort();
++      void pending.current?.cancel();
++    },
++    [],
++  );
++
++  const {
++    data: status,
++    isValidating: checking,
++    mutate,
++  } = useClientDataSWR(
++    canOperate ? ['device/agyLogin', device.deviceId] : null,
++    () => checkAgyLogin({ deviceId: device.deviceId, transport }),
++    { revalidateOnFocus: false },
++  );
++
++  if (!canOperate) return null;
++
++  const start = async () => {
++    abort.current?.abort();
++    await pending.current?.cancel();
++    pending.current = undefined;
++    const controller = new AbortController();
++    abort.current = controller;
++    setCode('');
++    setFlow({ kind: 'starting' });
++    try {
++      const login = await startAgyLogin({
++        deviceId: device.deviceId,
++        signal: controller.signal,
++        transport,
++      });
++      if (controller.signal.aborted) {
++        await login.cancel();
++        return;
++      }
++      pending.current = login;
++      setFlow({ kind: 'awaiting', url: login.url });
++    } catch (error) {
++      if (controller.signal.aborted) return;
++      setFlow({ error: messageOf(error, text.failed), kind: 'failed' });
++    }
++  };
++
++  const cancel = async () => {
++    abort.current?.abort();
++    const login = pending.current;
++    pending.current = undefined;
++    setCode('');
++    setFlow({ kind: 'idle' });
++    await login?.cancel();
++  };
++
++  const submit = async () => {
++    const login = pending.current;
++    if (!login || !code.trim()) return;
++    setFlow({ kind: 'submitting', url: login.url });
++    try {
++      await login.submit(code);
++      setFlow({ kind: 'succeeded' });
++    } catch (error) {
++      setFlow({ error: messageOf(error, text.failed), kind: 'failed' });
++    } finally {
++      // agy exits after one attempt either way; a retry starts a new link.
++      pending.current = undefined;
++      setCode('');
++      void mutate();
++    }
++  };
++
++  if (flow.kind === 'awaiting' || flow.kind === 'submitting') {
++    const submitting = flow.kind === 'submitting';
++    return (
++      <Flexbox gap={8} style={{ maxWidth: 480, paddingInline: 10 }}>
++        <Text fontSize={12} type={'secondary'}>
++          {text.hint}
++        </Text>
++        <Button block href={flow.url} rel={'noopener noreferrer'} target={'_blank'} type={'primary'}>
++          {text.open}
++        </Button>
++        <Flexbox horizontal gap={8}>
++          <InputPassword
++            autoComplete={'off'}
++            disabled={submitting}
++            placeholder={text.codePlaceholder}
++            value={code}
++            onChange={(event) => setCode(event.target.value)}
++            onPressEnter={() => void submit()}
++          />
++          <Button disabled={!code.trim()} loading={submitting} onClick={() => void submit()}>
++            {submitting ? text.verifying : text.submit}
++          </Button>
++          <Button disabled={submitting} type={'text'} onClick={() => void cancel()}>
++            {text.cancel}
++          </Button>
++        </Flexbox>
++      </Flexbox>
++    );
++  }
++
++  if (flow.kind === 'starting') {
++    return (
++      <Flexbox horizontal align={'center'} gap={8} style={{ paddingInline: 10 }}>
++        <Text fontSize={12} type={'secondary'}>
++          {text.preparing}
++        </Text>
++        <Button size={'small'} type={'text'} onClick={() => void cancel()}>
++          {text.cancel}
++        </Button>
++      </Flexbox>
++    );
++  }
++
++  const statusTag =
++    status === undefined ? (
++      <Text fontSize={12} type={'secondary'}>
++        {text.checking}
++      </Text>
++    ) : status === 'signed_in' ? (
++      <Tag color={'success'} size={'small'}>
++        {flow.kind === 'succeeded' ? text.succeeded : text.signedIn}
++      </Tag>
++    ) : status === 'signed_out' ? (
++      <Tag color={'warning'} size={'small'}>
++        {text.signedOut}
++      </Tag>
++    ) : (
++      <Tag size={'small'}>{text.unknown}</Tag>
++    );
++
++  return (
++    <Flexbox gap={6} style={{ paddingInline: 10 }}>
++      <Flexbox horizontal align={'center'} gap={8} wrap={'wrap'}>
++        {statusTag}
++        <Button
++          size={'small'}
++          type={status === 'signed_in' ? 'default' : 'primary'}
++          onClick={() => void start()}
++        >
++          {status === 'signed_in' ? text.relogin : text.signIn}
++        </Button>
++        <Button loading={checking} size={'small'} type={'text'} onClick={() => void mutate()}>
++          {text.recheck}
++        </Button>
++      </Flexbox>
++      {flow.kind === 'failed' && (
++        <Text fontSize={12} style={{ whiteSpace: 'pre-wrap' }} type={'danger'}>
++          {`${text.failed}: ${flow.error}`}
++        </Text>
++      )}
++    </Flexbox>
++  );
++});
++
++AntigravityLogin.displayName = 'AntigravityLogin';
++
++export default AntigravityLogin;
+diff --git a/src/features/DeviceManager/AgentRuntimes/antigravityLogin.test.ts b/src/features/DeviceManager/AgentRuntimes/antigravityLogin.test.ts
+new file mode 100644
+index 0000000000..ab9b95b520
+--- /dev/null
++++ b/src/features/DeviceManager/AgentRuntimes/antigravityLogin.test.ts
+@@ -0,0 +1,214 @@
++import { describe, expect, it, vi } from 'vitest';
++
++import {
++  type AgyTerminalTransport,
++  checkAgyLogin,
++  extractAuthorizeUrl,
++  LOGIN_COMMAND,
++  normalizeCode,
++  startAgyLogin,
++  STATUS_COMMAND,
++  tailOf,
++} from './antigravityLogin';
++
++vi.mock('@/services/device', () => ({ deviceService: {} }));
++
++const AUTH_URL =
++  'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=abc&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=s1';
++
++/** What agy 1.5.28 prints in a PTY before it waits for the code. */
++const PROMPT_OUTPUT = `\u0000Open this URL in a browser to sign in with Google:\r\n\r\n  ${AUTH_URL}\r\n\r\nPaste the authorization code (or full callback URL) and press Enter:\r\n`;
++const KEYRING_WARNING =
++  'W1211 15:55:36.926578       1 composite_token_storage.go:699] Failed to load stored token from keyring, falling back to file\r\n';
++
++const b64 = (text: string) => Buffer.from(text, 'utf8').toString('base64');
++const unb64 = (text: string) => Buffer.from(text, 'base64').toString('utf8');
++
++/**
++ * A fake device shell. `script` maps each written line to the output and exit
++ * it produces; output is handed out in small chunks to mimic polling.
++ */
++const fakeDevice = (script: (input: string) => { exitCode?: number; output: string }) => {
++  let buffer = '';
++  let exited = false;
++  let exitCode: number | undefined;
++  const writes: string[] = [];
++  const closed: string[] = [];
++  const transport: AgyTerminalTransport = {
++    close: vi.fn(async ({ id }) => {
++      closed.push(id);
++    }),
++    create: vi.fn(async () => ({ client: 'cli' as const, id: 'term-1' })),
++    read: vi.fn(async ({ cursor }) => {
++      const chunk = buffer.slice(cursor, cursor + 40);
++      const nextCursor = cursor + chunk.length;
++      const done = exited && nextCursor >= buffer.length;
++      return {
++        chunk: chunk ? b64(chunk) : '',
++        exitCode: done ? exitCode : undefined,
++        exited: done,
++        nextCursor,
++      };
++    }),
++    write: vi.fn(async ({ data }) => {
++      const input = unb64(data);
++      writes.push(input);
++      const result = script(input);
++      buffer += input.replace('\r', '\r\n') + result.output;
++      if (result.exitCode !== undefined) {
++        exited = true;
++        exitCode = result.exitCode;
++      }
++    }),
++  };
++  return { closed, transport, writes };
++};
++
++const fastClock = () => {
++  let now = 0;
++  return { now: () => now, wait: async (ms: number) => void (now += ms) };
++};
++
++describe('extractAuthorizeUrl', () => {
++  it('finds the Google link in agy output', () => {
++    expect(extractAuthorizeUrl(PROMPT_OUTPUT)).toBe(AUTH_URL);
++  });
++
++  it('waits until the link line is complete', () => {
++    expect(extractAuthorizeUrl(PROMPT_OUTPUT.slice(0, 120))).toBeUndefined();
++  });
++
++  it('unescapes an HTML-escaped query', () => {
++    expect(extractAuthorizeUrl(`  ${AUTH_URL.replaceAll('&', '&amp;')}\r\n`)).toBe(AUTH_URL);
++  });
++
++  it('ignores the echoed command, which holds no link', () => {
++    expect(extractAuthorizeUrl(LOGIN_COMMAND.replace('\r', '\r\n'))).toBeUndefined();
++  });
++});
++
++describe('normalizeCode', () => {
++  it('accepts a code or a callback URL and trims it', () => {
++    expect(normalizeCode('  4/0Abc-DEF_g  ')).toBe('4/0Abc-DEF_g');
++    expect(normalizeCode('https://antigravity.google/oauth-callback?code=x&state=y')).toBe(
++      'https://antigravity.google/oauth-callback?code=x&state=y',
++    );
++  });
++
++  it('refuses anything that could type more than one line', () => {
++    expect(normalizeCode('')).toBeUndefined();
++    expect(normalizeCode('abc\nexit')).toBeUndefined();
++    expect(normalizeCode('abc def')).toBeUndefined();
++    expect(normalizeCode('a\u0003')).toBeUndefined();
++    expect(normalizeCode('x'.repeat(2000))).toBeUndefined();
++  });
++});
++
++describe('tailOf', () => {
++  it('drops log noise and the echoed code', () => {
++    const output = `${KEYRING_WARNING}secret-code\r\nError: token exchange failed: oauth2: "invalid_grant"\r\n`;
++    expect(tailOf(output, { hide: 'secret-code' })).toBe(
++      'Error: token exchange failed: oauth2: "invalid_grant"',
++    );
++  });
++});
++
++describe('startAgyLogin', () => {
++  it('shows the link, types the code into the same prompt and closes the shell', async () => {
++    const device = fakeDevice((input) =>
++      input === LOGIN_COMMAND
++        ? { output: PROMPT_OUTPUT }
++        : { exitCode: 0, output: `${KEYRING_WARNING}Signed in as someone\r\n` },
++    );
++
++    const login = await startAgyLogin({
++      deviceId: 'dev-1',
++      transport: device.transport,
++      ...fastClock(),
++    });
++    expect(login.url).toBe(AUTH_URL);
++    expect(device.transport.create).toHaveBeenCalledTimes(1);
++
++    await login.submit('  4/0Abc  ');
++    expect(device.writes).toEqual([LOGIN_COMMAND, '4/0Abc\r']);
++    expect(device.closed).toEqual(['term-1']);
++  });
++
++  it('reports agy’s own error for a rejected code, without echoing the code', async () => {
++    const device = fakeDevice((input) =>
++      input === LOGIN_COMMAND
++        ? { output: PROMPT_OUTPUT }
++        : {
++            exitCode: 1,
++            output: 'Error: token exchange failed: oauth2: "invalid_grant" "Malformed auth code."\r\n',
++          },
++    );
++    const login = await startAgyLogin({
++      deviceId: 'dev-1',
++      transport: device.transport,
++      ...fastClock(),
++    });
++
++    const error = await login.submit('bad-code').catch((error_: Error) => error_);
++    expect(error).toBeInstanceOf(Error);
++    expect((error as Error).message).toContain('Malformed auth code');
++    expect((error as Error).message).not.toContain('bad-code');
++    expect(device.closed).toContain('term-1');
++  });
++
++  it('refuses a multi-line paste without typing anything', async () => {
++    const device = fakeDevice(() => ({ output: PROMPT_OUTPUT }));
++    const login = await startAgyLogin({
++      deviceId: 'dev-1',
++      transport: device.transport,
++      ...fastClock(),
++    });
++
++    await expect(login.submit('code\nrm -rf ~')).rejects.toThrow('invalid code');
++    expect(device.writes).toEqual([LOGIN_COMMAND]);
++  });
++
++  it('fails with agy’s output when no link appears', async () => {
++    const device = fakeDevice(() => ({
++      exitCode: 127,
++      output: 'bash: /home/x/.local/bin/agy: No such file or directory\r\n',
++    }));
++
++    await expect(
++      startAgyLogin({ deviceId: 'dev-1', transport: device.transport, ...fastClock() }),
++    ).rejects.toThrow('No such file or directory');
++    expect(device.closed).toEqual(['term-1']);
++  });
++
++  it('gives up after the timeout when agy prints nothing', async () => {
++    const device = fakeDevice(() => ({ output: '' }));
++
++    await expect(
++      startAgyLogin({ deviceId: 'dev-1', transport: device.transport, ...fastClock() }),
++    ).rejects.toThrow('did not print a sign-in link');
++    expect(device.closed).toEqual(['term-1']);
++  });
++});
++
++describe('checkAgyLogin', () => {
++  it.each([
++    [0, 'signed_in'],
++    [1, 'signed_out'],
++  ] as const)('maps exit code %i to %s', async (exitCode, expected) => {
++    const device = fakeDevice(() => ({ exitCode, output: KEYRING_WARNING }));
++
++    await expect(
++      checkAgyLogin({ deviceId: 'dev-1', transport: device.transport, ...fastClock() }),
++    ).resolves.toBe(expected);
++    expect(device.writes).toEqual([STATUS_COMMAND]);
++    expect(device.closed).toEqual(['term-1']);
++  });
++
++  it('is unknown when agy never answers', async () => {
++    const device = fakeDevice(() => ({ output: '' }));
++
++    await expect(
++      checkAgyLogin({ deviceId: 'dev-1', transport: device.transport, ...fastClock() }),
++    ).resolves.toBe('unknown');
++  });
++});
+diff --git a/src/features/DeviceManager/AgentRuntimes/antigravityLogin.ts b/src/features/DeviceManager/AgentRuntimes/antigravityLogin.ts
+new file mode 100644
+index 0000000000..2c8abf65ce
+--- /dev/null
++++ b/src/features/DeviceManager/AgentRuntimes/antigravityLogin.ts
+@@ -0,0 +1,322 @@
++import type { DeviceClient, DeviceScope } from '@lobechat/types';
++
++import { deviceService } from '@/services/device';
++
++/**
++ * Sign the Antigravity CLI (`agy`) on a connected device in to Google from the
++ * device page, without a terminal.
++ *
++ * Everything runs through the device's own terminal RPCs: a shell is opened on
++ * the device, the unmodified `agy login --no-browser` is started in it, the
++ * authorization link it prints is shown to the user, and the code they copy
++ * from Google's page is typed back into the same prompt. The code only passes
++ * through, exactly as keystrokes in the device terminal do; nothing here reads
++ * or keeps agy's credentials, which stay wherever agy itself stores them.
++ */
++
++/** Where `install.sh` puts agy; used when the device shell's PATH lacks it. */
++const AGY = '"$(command -v agy || echo "$HOME/.local/bin/agy")"';
++
++/**
++ * `exec` replaces the shell, so the terminal session ends with agy's own exit
++ * code: 0 is a successful sign-in (or, for `--status`, a signed-in CLI).
++ */
++export const LOGIN_COMMAND = `exec ${AGY} login --no-browser\r`;
++export const STATUS_COMMAND = `exec ${AGY} login --status\r`;
++
++/** Wide enough that the authorization link is never wrapped across lines. */
++const TERMINAL_COLS = 1000;
++const TERMINAL_ROWS = 50;
++
++export const POLL_INTERVAL_MS = 400;
++/** How long agy may take to print its link. */
++export const URL_TIMEOUT_MS = 45_000;
++/** How long the code exchange may take after the code is typed. */
++export const SUBMIT_TIMEOUT_MS = 60_000;
++/** How long `agy login --status` may take. */
++export const STATUS_TIMEOUT_MS = 30_000;
++/** Codes are short tokens; anything else is a paste mistake. */
++const MAX_CODE_LENGTH = 1024;
++
++// eslint-disable-next-line no-control-regex
++const ANSI = /\u001B(?:\[[\d;?]*[ -/]*[@-~]|\][^\u0007\u001B]*(?:\u0007|\u001B\\)|[@-Z\\-_])/g;
++
++export const stripAnsi = (text: string) =>
++  // eslint-disable-next-line no-control-regex
++  text.replaceAll(ANSI, '').replaceAll('\r', '').replaceAll(/\u0000/g, '');
++
++/**
++ * The Google authorization link agy printed, once its whole line has arrived
++ * (output comes in chunks, so a link not yet followed by a line break may be
++ * cut short). The shell echoes the command itself, which holds no URL.
++ */
++export const extractAuthorizeUrl = (output: string): string | undefined => {
++  const urls = (stripAnsi(output).match(/https:\/\/[^\s"'<>]+(?=\s)/g) ?? []).map((url) =>
++    // Some agy builds print the query HTML-escaped.
++    url.replaceAll('&amp;', '&'),
++  );
++  const google = urls.find((url) => {
++    try {
++      const { hostname } = new URL(url);
++      return hostname === 'accounts.google.com' || hostname.endsWith('.google.com');
++    } catch {
++      return false;
++    }
++  });
++  return google ?? urls[0];
++};
++
++/** glog lines, such as the keyring fallback warning agy prints on a server. */
++const GLOG_LINE = /^[EFIW]\d{4} \d{2}:\d{2}:\d{2}/;
++
++/**
++ * The last few lines agy printed, to explain a failure. Leaves out log noise,
++ * the echoed command, and any line holding the code the terminal echoed back.
++ */
++export const tailOf = (output: string, options: { hide?: string; lines?: number } = {}) =>
++  stripAnsi(output)
++    .split('\n')
++    .map((line) => line.trim())
++    .filter(
++      (line) =>
++        line &&
++        !GLOG_LINE.test(line) &&
++        // The shell's echo of our own command.
++        !line.includes('command -v agy') &&
++        !(options.hide && line.includes(options.hide)),
++    )
++    .slice(-(options.lines ?? 3))
++    .join('\n');
++
++/** A pasted code: trimmed, one line, printable, bounded. */
++export const normalizeCode = (code: string): string | undefined => {
++  const trimmed = code.trim();
++  if (!trimmed || trimmed.length > MAX_CODE_LENGTH) return undefined;
++  // eslint-disable-next-line no-control-regex
++  if (/[\u0000-\u001F\u007F\s]/.test(trimmed)) return undefined;
++  return trimmed;
++};
++
++const encodeBase64 = (text: string): string => {
++  const bytes = new TextEncoder().encode(text);
++  let binary = '';
++  for (const byte of bytes) binary += String.fromCharCode(byte);
++  return btoa(binary);
++};
++
++const decodeBase64 = (base64: string): string => {
++  const binary = atob(base64);
++  return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
++};
++
++/** The device calls this module makes; injectable for tests. */
++export interface AgyTerminalTransport {
++  close: (input: { client?: DeviceClient; deviceId: string; id: string }) => Promise<unknown>;
++  create: (input: {
++    cols: number;
++    deviceId: string;
++    rows: number;
++  }) => Promise<{ client?: DeviceClient; id: string }>;
++  read: (input: {
++    client?: DeviceClient;
++    cursor: number;
++    deviceId: string;
++    id: string;
++  }) => Promise<{ chunk: string; exitCode?: number; exited: boolean; nextCursor: number }>;
++  write: (input: {
++    client?: DeviceClient;
++    data: string;
++    deviceId: string;
++    id: string;
++  }) => Promise<unknown>;
++}
++
++export const deviceTransport = (scope?: DeviceScope): AgyTerminalTransport => ({
++  close: (input) => deviceService.closeTerminal(input, { scope }),
++  create: (input) => deviceService.createTerminalSession(input, scope),
++  read: (input) => deviceService.readTerminal(input, scope),
++  write: (input) => deviceService.writeTerminal(input, scope),
++});
++
++const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
++
++export class AgyLoginError extends Error {}
++
++/** One shell on the device running one agy command. */
++export class AgyTerminal {
++  private cursor = 0;
++  private closed = false;
++  output = '';
++  exitCode?: number;
++  exited = false;
++
++  private constructor(
++    private readonly transport: AgyTerminalTransport,
++    private readonly deviceId: string,
++    private readonly session: { client?: DeviceClient; id: string },
++    private readonly now: () => number,
++    private readonly wait: (ms: number) => Promise<unknown>,
++  ) {}
++
++  static async run(
++    command: string,
++    options: {
++      deviceId: string;
++      now?: () => number;
++      transport: AgyTerminalTransport;
++      wait?: (ms: number) => Promise<unknown>;
++    },
++  ): Promise<AgyTerminal> {
++    const session = await options.transport.create({
++      cols: TERMINAL_COLS,
++      deviceId: options.deviceId,
++      rows: TERMINAL_ROWS,
++    });
++    const terminal = new AgyTerminal(
++      options.transport,
++      options.deviceId,
++      { client: session.client, id: session.id },
++      options.now ?? Date.now,
++      options.wait ?? sleep,
++    );
++    try {
++      await terminal.write(command);
++    } catch (error) {
++      await terminal.close();
++      throw error;
++    }
++    return terminal;
++  }
++
++  private get target() {
++    return { client: this.session.client, deviceId: this.deviceId, id: this.session.id };
++  }
++
++  write(text: string) {
++    return this.transport.write({ ...this.target, data: encodeBase64(text) });
++  }
++
++  /** Drain everything the device has buffered. */
++  async drain() {
++    for (;;) {
++      const result = await this.transport.read({ ...this.target, cursor: this.cursor });
++      this.cursor = result.nextCursor;
++      if (result.chunk) this.output += decodeBase64(result.chunk);
++      if (result.exited) {
++        this.exited = true;
++        this.exitCode = result.exitCode;
++        return;
++      }
++      if (!result.chunk) return;
++    }
++  }
++
++  /**
++   * Read until `done` holds or the command exits; false on timeout. A caller
++   * that has been cancelled (`signal`) stops waiting at once.
++   */
++  async until(done: () => boolean, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
++    const deadline = this.now() + timeoutMs;
++    for (;;) {
++      if (signal?.aborted) return false;
++      await this.drain();
++      if (done() || this.exited) return true;
++      if (this.now() >= deadline) return false;
++      await this.wait(POLL_INTERVAL_MS);
++    }
++  }
++
++  async close() {
++    if (this.closed) return;
++    this.closed = true;
++    try {
++      await this.transport.close(this.target);
++    } catch {
++      // Already gone: an exited shell is reaped by the device.
++    }
++  }
++}
++
++export type AgyLoginStatus = 'signed_in' | 'signed_out' | 'unknown';
++
++/** Ask the device's agy whether it is signed in. */
++export const checkAgyLogin = async (options: {
++  deviceId: string;
++  now?: () => number;
++  transport: AgyTerminalTransport;
++  wait?: (ms: number) => Promise<unknown>;
++}): Promise<AgyLoginStatus> => {
++  const terminal = await AgyTerminal.run(STATUS_COMMAND, options);
++  try {
++    await terminal.until(() => false, STATUS_TIMEOUT_MS);
++    if (!terminal.exited) return 'unknown';
++    return terminal.exitCode === 0 ? 'signed_in' : 'signed_out';
++  } finally {
++    await terminal.close();
++  }
++};
++
++/** A sign-in that has printed its link and waits for the code. */
++export interface PendingAgyLogin {
++  cancel: () => Promise<void>;
++  submit: (code: string) => Promise<void>;
++  url: string;
++}
++
++/**
++ * Start `agy login --no-browser` on the device and wait for its link. The
++ * returned handle types the code into the same prompt; it resolves once agy
++ * exits successfully and throws with agy's own last lines otherwise.
++ */
++export const startAgyLogin = async (options: {
++  deviceId: string;
++  now?: () => number;
++  signal?: AbortSignal;
++  transport: AgyTerminalTransport;
++  wait?: (ms: number) => Promise<unknown>;
++}): Promise<PendingAgyLogin> => {
++  const terminal = await AgyTerminal.run(LOGIN_COMMAND, options);
++  let url: string | undefined;
++  try {
++    await terminal.until(
++      () => !!(url = extractAuthorizeUrl(terminal.output)),
++      URL_TIMEOUT_MS,
++      options.signal,
++    );
++  } catch (error) {
++    await terminal.close();
++    throw error;
++  }
++
++  if (!url) {
++    await terminal.close();
++    if (options.signal?.aborted) throw new AgyLoginError('cancelled');
++    throw new AgyLoginError(tailOf(terminal.output) || 'agy did not print a sign-in link');
++  }
++
++  const printedAt = terminal.output.length;
++
++  return {
++    cancel: () => terminal.close(),
++    submit: async (rawCode) => {
++      const code = normalizeCode(rawCode);
++      if (!code) throw new AgyLoginError('invalid code');
++      try {
++        if (terminal.exited) {
++          throw new AgyLoginError(tailOf(terminal.output.slice(printedAt)) || 'sign-in ended');
++        }
++        await terminal.write(`${code}\r`);
++        const finished = await terminal.until(() => false, SUBMIT_TIMEOUT_MS);
++        if (!finished || !terminal.exited) {
++          throw new AgyLoginError(tailOf(terminal.output.slice(printedAt), { hide: code }) || 'timed out');
++        }
++        if (terminal.exitCode !== 0) {
++          throw new AgyLoginError(tailOf(terminal.output.slice(printedAt), { hide: code }) || 'sign-in failed');
++        }
++      } finally {
++        await terminal.close();
++      }
++    },
++    url,
++  };
++};
+diff --git a/src/features/DeviceManager/AgentRuntimes/index.tsx b/src/features/DeviceManager/AgentRuntimes/index.tsx
+index e3d7706208..0f1c3629ba 100644
+--- a/src/features/DeviceManager/AgentRuntimes/index.tsx
++++ b/src/features/DeviceManager/AgentRuntimes/index.tsx
+@@ -9,6 +9,7 @@ import { useClientDataSWR } from '@/libs/swr';
+ import { deviceService } from '@/services/device';
+ 
+ import FieldLabel from '../FieldLabel';
++import AntigravityLogin from './AntigravityLogin';
+ import { partitionScan } from './partitionScan';
+ 
+ const styles = createStaticStyles(({ css }) => ({
+@@ -81,12 +82,15 @@ const AgentRuntimes = ({ device }: { device: DeviceListItem }) => {
+         </Text>
+       ) : (
+         installed.map(({ provider, version }) => (
+-          <Flexbox horizontal align={'center'} className={styles.row} gap={10} key={provider.type}>
+-            <provider.brand.Avatar size={24} />
+-            <Text ellipsis style={{ flex: 1, minWidth: 0 }} weight={500}>
+-              {provider.title}
+-            </Text>
+-            {version && <Tag size={'small'}>{version}</Tag>}
++          <Flexbox gap={8} key={provider.type}>
++            <Flexbox horizontal align={'center'} className={styles.row} gap={10}>
++              <provider.brand.Avatar size={24} />
++              <Text ellipsis style={{ flex: 1, minWidth: 0 }} weight={500}>
++                {provider.title}
++              </Text>
++              {version && <Tag size={'small'}>{version}</Tag>}
++            </Flexbox>
++            {provider.type === 'antigravity' && <AntigravityLogin device={device} />}
+           </Flexbox>
+         ))
+       )}
 diff --git a/src/features/LobeBench/BenchmarkStandardFields.tsx b/src/features/LobeBench/BenchmarkStandardFields.tsx
 index e07476164f..469381b488 100644
 --- a/src/features/LobeBench/BenchmarkStandardFields.tsx

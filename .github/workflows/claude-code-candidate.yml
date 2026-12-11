@@ -116,6 +116,9 @@ jobs:
       - name: Persistent state and isolation
         working-directory: source/packages/database
         run: pnpm exec vitest run src/models/__tests__/claudeCode.test.ts
+      - name: Antigravity sign-in from the device page
+        working-directory: source
+        run: pnpm exec vitest run src/features/DeviceManager/AgentRuntimes/antigravityLogin.test.ts
       - name: AI comments
         working-directory: source
         run: |
