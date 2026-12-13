@@ -997,6 +997,226 @@ index 0000000000..0db1041f05
 +
 +export const runRoute = (operationId: string, action: string): string =>
 +  `/runs/${encodeURIComponent(operationId)}/${action}`;
+diff --git a/apps/claude-code-worker/src/chunkCoalescer.test.ts b/apps/claude-code-worker/src/chunkCoalescer.test.ts
+new file mode 100644
+index 0000000000..bebf2b9a19
+--- /dev/null
++++ b/apps/claude-code-worker/src/chunkCoalescer.test.ts
+@@ -0,0 +1,113 @@
++import { setTimeout as delay } from 'node:timers/promises';
++
++import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
++import { describe, expect, it } from 'vitest';
++
++import { StreamChunkCoalescer } from './chunkCoalescer';
++import { testEvent } from './testUtils';
++
++const text = (content: string, stepIndex = 0) => ({
++  ...testEvent('stream_chunk', { chunkType: 'text', content }),
++  stepIndex,
++});
++const reasoning = (value: string) =>
++  testEvent('stream_chunk', { chunkType: 'reasoning', reasoning: value });
++
++const collect = (windowMs = 1000, maxChars?: number) => {
++  const sent: AgentStreamEvent[] = [];
++  const coalescer = new StreamChunkCoalescer(
++    async (event) => {
++      sent.push(event);
++    },
++    windowMs,
++    maxChars,
++  );
++  return { coalescer, sent };
++};
++
++describe('StreamChunkCoalescer', () => {
++  it('joins consecutive text deltas into one event that keeps the first timestamp', async () => {
++    const { coalescer, sent } = collect();
++    const first = { ...text('本轮'), timestamp: 1 };
++    await coalescer.push(first);
++    await coalescer.push({ ...text('邮件'), timestamp: 2 });
++    await coalescer.push({ ...text('检查'), timestamp: 3 });
++    expect(sent).toHaveLength(0);
++    await coalescer.flush();
++    expect(sent).toEqual([
++      { ...first, data: { chunkType: 'text', content: '本轮邮件检查' } },
++    ]);
++  });
++
++  it('forwards other events in order, after the text that came before them', async () => {
++    const { coalescer, sent } = collect();
++    await coalescer.push(text('a'));
++    await coalescer.push(text('b'));
++    await coalescer.push(testEvent('tool_start', { toolCalling: { id: 'toolu_1' } }));
++    await coalescer.push(text('c'));
++    await coalescer.push(testEvent('agent_runtime_end'));
++    expect(sent.map((event) => [event.type, (event.data as any).content])).toEqual([
++      ['stream_chunk', 'ab'],
++      ['tool_start', undefined],
++      ['stream_chunk', 'c'],
++      ['agent_runtime_end', undefined],
++    ]);
++  });
++
++  it('keeps steps and chunk kinds apart', async () => {
++    const { coalescer, sent } = collect();
++    await coalescer.push(text('a', 0));
++    await coalescer.push(text('b', 1));
++    await coalescer.push(reasoning('thinking'));
++    await coalescer.push(reasoning(' more'));
++    await coalescer.push(text('c', 1));
++    await coalescer.flush();
++    expect(sent.map((event) => event.data)).toEqual([
++      { chunkType: 'text', content: 'a' },
++      { chunkType: 'text', content: 'b' },
++      { chunkType: 'reasoning', reasoning: 'thinking more' },
++      { chunkType: 'text', content: 'c' },
++    ]);
++  });
++
++  it('does not merge chunks that carry anything besides the delta', async () => {
++    const { coalescer, sent } = collect();
++    const tagged = testEvent('stream_chunk', { chunkType: 'text', content: 'b', messageId: 'm' });
++    await coalescer.push(text('a'));
++    await coalescer.push(tagged);
++    await coalescer.push(text('c'));
++    await coalescer.flush();
++    expect(sent.map((event) => (event.data as any).content)).toEqual(['a', 'b', 'c']);
++  });
++
++  it('sends held text once the window passes, without waiting for the next event', async () => {
++    const { coalescer, sent } = collect(20);
++    await coalescer.push(text('a'));
++    await coalescer.push(text('b'));
++    await delay(80);
++    expect(sent.map((event) => (event.data as any).content)).toEqual(['ab']);
++    await coalescer.push(text('c'));
++    await coalescer.flush();
++    expect(sent.map((event) => (event.data as any).content)).toEqual(['ab', 'c']);
++  });
++
++  it('sends a long merged delta at once', async () => {
++    const { coalescer, sent } = collect(1000, 4);
++    await coalescer.push(text('ab'));
++    await coalescer.push(text('cd'));
++    expect(sent.map((event) => (event.data as any).content)).toEqual(['abcd']);
++    await coalescer.push(text('e'));
++    await coalescer.flush();
++    expect(sent.map((event) => (event.data as any).content)).toEqual(['abcd', 'e']);
++  });
++
++  it('surfaces a failed timed send on the next call', async () => {
++    const coalescer = new StreamChunkCoalescer(async () => {
++      throw new Error('journal unavailable');
++    }, 10);
++    await coalescer.push(text('a'));
++    await delay(50);
++    await expect(coalescer.push(text('b'))).rejects.toThrow('journal unavailable');
++    await expect(coalescer.flush()).rejects.toThrow('journal unavailable');
++  });
++});
+diff --git a/apps/claude-code-worker/src/chunkCoalescer.ts b/apps/claude-code-worker/src/chunkCoalescer.ts
+new file mode 100644
+index 0000000000..0353fd9755
+--- /dev/null
++++ b/apps/claude-code-worker/src/chunkCoalescer.ts
+@@ -0,0 +1,95 @@
++import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
++
++/**
++ * The CLI streams text and reasoning a few characters per event, and the server
++ * persists and publishes every event on its own (about 0.2s each), so a long
++ * answer reached the browser up to a minute after the model finished. Merging a
++ * short burst into one event keeps the stream live with a fraction of the events.
++ */
++export const CHUNK_COALESCE_MS = 250;
++export const CHUNK_COALESCE_MAX_CHARS = 4000;
++
++type MergeField = 'content' | 'reasoning';
++
++const mergeField = (event: AgentStreamEvent): MergeField | undefined => {
++  if (event.type !== 'stream_chunk') return;
++  const data = event.data as Record<string, unknown> | undefined;
++  if (!data || typeof data !== 'object') return;
++  const keys = Object.keys(data);
++  // Only plain deltas: a chunk carrying anything else is forwarded unchanged.
++  if (keys.length !== 2 || !keys.includes('chunkType')) return;
++  if (data.chunkType === 'text' && typeof data.content === 'string') return 'content';
++  if (data.chunkType === 'reasoning' && typeof data.reasoning === 'string') return 'reasoning';
++};
++
++/**
++ * Forwards events to `sink` in their original order. Consecutive text (or
++ * reasoning) deltas of the same step are joined until the window elapses, the
++ * merged text grows large, or any other event arrives.
++ */
++export class StreamChunkCoalescer {
++  private buffered: AgentStreamEvent | undefined;
++  private field: MergeField | undefined;
++  private timer: ReturnType<typeof setTimeout> | undefined;
++  private chain: Promise<void> = Promise.resolve();
++  private failure: { error: unknown } | undefined;
++
++  constructor(
++    private readonly sink: (event: AgentStreamEvent) => Promise<void>,
++    private readonly windowMs = CHUNK_COALESCE_MS,
++    private readonly maxChars = CHUNK_COALESCE_MAX_CHARS,
++  ) {}
++
++  push(event: AgentStreamEvent): Promise<void> {
++    return this.enqueue(async () => {
++      const field = mergeField(event);
++      const current = this.buffered;
++      if (
++        field &&
++        current &&
++        field === this.field &&
++        current.stepIndex === event.stepIndex &&
++        current.operationId === event.operationId
++      ) {
++        const data = current.data as Record<MergeField, string>;
++        const merged = data[field] + (event.data as Record<MergeField, string>)[field];
++        this.buffered = { ...current, data: { ...current.data, [field]: merged } };
++        if (merged.length >= this.maxChars) await this.drain();
++        return;
++      }
++      await this.drain();
++      if (!field) return this.sink(event);
++      this.buffered = event;
++      this.field = field;
++      this.timer = setTimeout(() => {
++        this.enqueue(() => this.drain()).catch(() => {});
++      }, this.windowMs);
++    });
++  }
++
++  /** Forwards any held delta; call it before the stream is finished. */
++  flush(): Promise<void> {
++    return this.enqueue(() => this.drain());
++  }
++
++  private async drain() {
++    clearTimeout(this.timer);
++    this.timer = undefined;
++    const event = this.buffered;
++    this.buffered = undefined;
++    this.field = undefined;
++    if (event) await this.sink(event);
++  }
++
++  private enqueue(task: () => Promise<void>): Promise<void> {
++    const next = this.chain.then(() => {
++      // A timed flush that failed surfaces on the next call instead of vanishing.
++      if (this.failure) throw this.failure.error;
++      return task();
++    });
++    this.chain = next.catch((error) => {
++      this.failure ??= { error };
++    });
++    return next;
++  }
++}
 diff --git a/apps/claude-code-worker/src/claudeStatus.discovery.test.ts b/apps/claude-code-worker/src/claudeStatus.discovery.test.ts
 new file mode 100644
 index 0000000000..575f8413a7
@@ -3456,10 +3676,10 @@ index 0000000000..04f45be800
 +}
 diff --git a/apps/claude-code-worker/src/runner.test.ts b/apps/claude-code-worker/src/runner.test.ts
 new file mode 100644
-index 0000000000..a571443135
+index 0000000000..d3f9ec40f8
 --- /dev/null
 +++ b/apps/claude-code-worker/src/runner.test.ts
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,427 @@
 +import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 +import os from 'node:os';
 +import path from 'node:path';
@@ -3696,6 +3916,51 @@ index 0000000000..a571443135
 +    finishes.forEach(([, body]) => expect(body).not.toHaveProperty('sessionId'));
 +  });
 +
++  it('delivers streamed text as merged deltas, in order and before the run ends', async () => {
++    const harness = server();
++    const claim = testClaim();
++    const delivered: Array<ReturnType<typeof testEvent>> = [];
++    const post = vi.fn(async (route: string, body: any) => {
++      if (route.endsWith('/heartbeat'))
++        return { leaseExpiresAt: claim.leaseExpiresAt, status: 'running' };
++      if (route.endsWith('/events')) {
++        delivered.push(...body.events.map((item: any) => item.event));
++        return { acceptedSequence: body.events.at(-1).sequence };
++      }
++      return {};
++    });
++    const spawn = vi.fn(async (options: SpawnAgentOptions): Promise<SpawnAgentHandle> => ({
++      events: (async function* () {
++        for (const content of ['本轮', '邮件', '检查']) {
++          yield testEvent('stream_chunk', { chunkType: 'text', content });
++        }
++        yield testEvent('stream_end');
++        yield testEvent('stream_chunk', { chunkType: 'text', content: '完成' });
++        yield testEvent('agent_runtime_end');
++      })(),
++      exit: Promise.resolve({ code: 0, signal: null }),
++      kill: vi.fn(),
++      pid: 42,
++      sessionId: '12345678-1234-1234-1234-123456789012',
++      stderr: new PassThrough(),
++      submitPrompt: submitPrompt(options.operationId),
++    }));
++    await runOperation(claim, {
++      api: { post } as WorkerApi,
++      config: testConfig(root),
++      mcp: harness.mcp,
++      signal: new AbortController().signal,
++      spawn,
++    });
++    expect(delivered.map((event) => [event.type, (event.data as any)?.content])).toEqual([
++      ['stream_chunk', '本轮邮件检查'],
++      ['stream_end', undefined],
++      ['stream_chunk', '完成'],
++      ['agent_runtime_end', undefined],
++    ]);
++    expect(post.mock.calls.filter(([route]) => route.endsWith('/finish'))).toHaveLength(1);
++  });
++
 +  it('starts the CLI while the prompt images download and writes them inline', async () => {
 +    const harness = server();
 +    const png = Buffer.from('89504e470d0a1a0a', 'hex');
@@ -3844,10 +4109,10 @@ index 0000000000..a571443135
 +});
 diff --git a/apps/claude-code-worker/src/runner.ts b/apps/claude-code-worker/src/runner.ts
 new file mode 100644
-index 0000000000..5584780bfc
+index 0000000000..8d0f4a949a
 --- /dev/null
 +++ b/apps/claude-code-worker/src/runner.ts
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,289 @@
 +import { mkdir } from 'node:fs/promises';
 +import { setTimeout as delay } from 'node:timers/promises';
 +
@@ -3863,6 +4128,7 @@ index 0000000000..5584780bfc
 +
 +import type { WorkerApi } from './api';
 +import { runRoute, WorkerApiError } from './api';
++import { StreamChunkCoalescer } from './chunkCoalescer';
 +import { type CliPrewarmer, type CliSession, startCliSession } from './cliSession';
 +import type { WorkerConfig } from './config';
 +import { imageCacheDir, resolvePromptImages } from './images';
@@ -3948,6 +4214,9 @@ index 0000000000..5584780bfc
 +    eventsPending = true;
 +    kickDelivery?.();
 +  };
++  // Every event, from the CLI or the question bridge, goes through here so tiny
++  // text deltas are merged while the original order is kept.
++  const stream = new StreamChunkCoalescer(append);
 +  const answerQuestion = async (event: AgentStreamEvent) => {
 +    while (!lease.controller.signal.aborted) {
 +      try {
@@ -3983,7 +4252,7 @@ index 0000000000..5584780bfc
 +    bridgeLoops.push(
 +      (async () => {
 +        for await (const event of source.events()) {
-+          await append(event);
++          await stream.push(event);
 +          if (event.type === 'agent_intervention_request') {
 +            const request = answerQuestion(event).finally(() => requests.delete(request));
 +            requests.add(request);
@@ -4079,7 +4348,8 @@ index 0000000000..5584780bfc
 +      submitted = (await session.handle.submitPrompt?.(await prompt)) ?? false;
 +    }
 +    if (!submitted || !handle) throw new Error('Claude Code did not accept the prompt');
-+    for await (const event of handle.events) await append(event);
++    for await (const event of handle.events) await stream.push(event);
++    await stream.flush();
 +    const exit = await handle.exit;
 +    timing.markExit();
 +    finish = lease.status
@@ -4114,6 +4384,8 @@ index 0000000000..5584780bfc
 +    await Promise.all(requests);
 +    await lease.close();
 +    await session?.dispose();
++    // Text held for merging still belongs in the journal after a failure.
++    await stream.flush().catch(() => {});
 +    delivery.abort();
 +    await deliveries;
 +  }
