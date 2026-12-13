@@ -902,11 +902,11 @@ index 0000000000..7ebefc246d
 +}
 diff --git a/apps/claude-code-worker/src/agySession.test.ts b/apps/claude-code-worker/src/agySession.test.ts
 new file mode 100644
-index 0000000000..38af7d6772
+index 0000000000..6c36bd0628
 --- /dev/null
 +++ b/apps/claude-code-worker/src/agySession.test.ts
-@@ -0,0 +1,219 @@
-+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+@@ -0,0 +1,221 @@
++import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 +import os from 'node:os';
 +import path from 'node:path';
 +import { PassThrough } from 'node:stream';
@@ -1001,20 +1001,18 @@ index 0000000000..38af7d6772
 +    expect(await new AgyToolCallLedger(10).resolve('read_file', {})).toMatch(/^agy-/);
 +  });
 +
-+  it('runs unmodified agy with LobeHub’s tools in its workspace config and cleans up', async () => {
++  it('runs unmodified agy with LobeHub’s tools connected from the session’s start', async () => {
 +    const config = testConfig(root);
 +    let options!: SpawnAgentOptions;
-+    let configDuringRun = '';
++    const staleSchema = path.join(config.home, '.gemini', 'antigravity-cli', 'mcp', 'lobe', 'x.json');
++    await mkdir(path.dirname(staleSchema), { recursive: true });
++    await writeFile(staleSchema, '{}');
 +    let finish!: () => void;
 +    const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
 +      (resolve) => (finish = () => resolve({ code: 0, signal: null })),
 +    );
 +    const spawn = vi.fn(async (given: SpawnAgentOptions): Promise<SpawnAgentHandle> => {
 +      options = given;
-+      configDuringRun = await readFile(
-+        path.join(config.agyWorkspaceDir, '.agents', 'mcp_config.json'),
-+        'utf8',
-+      );
 +      return {
 +        events: (async function* () {})(),
 +        exit,
@@ -1048,18 +1046,22 @@ index 0000000000..38af7d6772
 +    expect(options.integrationMode).toBeUndefined();
 +    expect(options.env).not.toHaveProperty('LOBEHUB_WORKER_TOKEN_FILE');
 +    expect(options.systemPromptAppend).toContain('Assistant role');
-+    expect(JSON.parse(configDuringRun)).toEqual({
-+      mcpServers: { lobe: { serverUrl: 'http://127.0.0.1:1234/mcp?op=operation-1' } },
-+    });
++    expect(options.acpMcpServers).toEqual([
++      {
++        headers: [],
++        name: 'lobe',
++        type: 'http',
++        url: 'http://127.0.0.1:1234/mcp?op=operation-1',
++      },
++    ]);
++    // A previous assistant's tool schemas are gone before agy starts.
++    await expect(readFile(staleSchema)).rejects.toThrow();
 +    // agy asks through ACP elicitation, so LobeHub's own question tool stays out.
 +    expect(registered.get('operation-1')?.options.includeAskUser).toBe(false);
 +
 +    finish();
 +    await session.dispose();
 +    expect(registered.size).toBe(0);
-+    await expect(
-+      readFile(path.join(config.agyWorkspaceDir, '.agents', 'mcp_config.json')),
-+    ).rejects.toThrow();
 +  });
 +
 +  it('shows a LobeHub tool called through call_mcp_tool as that tool', () => {
@@ -1127,12 +1129,12 @@ index 0000000000..38af7d6772
 +});
 diff --git a/apps/claude-code-worker/src/agySession.ts b/apps/claude-code-worker/src/agySession.ts
 new file mode 100644
-index 0000000000..775ead0736
+index 0000000000..c2203c9e73
 --- /dev/null
 +++ b/apps/claude-code-worker/src/agySession.ts
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,262 @@
 +import { randomUUID } from 'node:crypto';
-+import { mkdir, rm, writeFile } from 'node:fs/promises';
++import { rm } from 'node:fs/promises';
 +import path from 'node:path';
 +
 +import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
@@ -1273,7 +1275,7 @@ index 0000000000..775ead0736
 + * One `agy acp` process for one LobeHub turn: a fresh ACP session (history
 + * comes packed in the prompt, as for Claude Code), LobeHub's system prompt
 + * appended to agy's own, and LobeHub's tools served by the worker's loopback
-+ * MCP server through the workspace's `.agents/mcp_config.json`. The CLI is the
++ * MCP server, given to the ACP session as an HTTP MCP server. The CLI is the
 + * unmodified official binary signed in with the owner's Google account.
 + */
 +export const startAgySession = async ({
@@ -1288,7 +1290,9 @@ index 0000000000..775ead0736
 +  let binding: CliSessionBinding | undefined;
 +  const bridge =
 +    givenBridge ?? new AskUserBridge(key, { getStepIndex: () => binding?.getStepIndex() ?? 0 });
-+  const mcpConfig = path.join(config.agyWorkspaceDir, '.agents', 'mcp_config.json');
++  // agy keeps each MCP tool's schema under its server's name, for every session.
++  // A previous assistant's tools must not linger there.
++  const schemaDir = path.join(config.home, '.gemini', 'antigravity-cli', 'mcp', AGY_MCP_SERVER);
 +  let registered = false;
 +  let handle: SpawnAgentHandle | undefined;
 +  let exited = false;
@@ -1298,8 +1302,6 @@ index 0000000000..775ead0736
 +  const release = async () => {
 +    if (registered) mcp.unregisterOperation(key);
 +    registered = false;
-+    // The URL is only valid for this turn; never leave it for the next one.
-+    await rm(mcpConfig, { force: true });
 +  };
 +
 +  try {
@@ -1325,22 +1327,18 @@ index 0000000000..775ead0736
 +    });
 +    registered = true;
 +
-+    await mkdir(path.dirname(mcpConfig), { mode: 0o700, recursive: true });
-+    await writeFile(
-+      mcpConfig,
-+      JSON.stringify({
-+        mcpServers: request.tools.length
-+          ? { [AGY_MCP_SERVER]: { serverUrl: mcp.urlForOperation(key) } }
-+          : {},
-+      }),
-+      { mode: 0o600 },
-+    );
++    await rm(schemaDir, { force: true, recursive: true });
 +
 +    const extraArgs: string[] = [];
 +    // agy's model ids already carry the thinking level (`gemini-4-neon-high`).
 +    if (request.model !== 'default') extraArgs.push('--model', request.model);
 +
 +    handle = await spawn({
++      // Given with the new session, so the tools are connected for its first
++      // (and only) prompt; a workspace mcp_config.json connects only after it.
++      acpMcpServers: request.tools.length
++        ? [{ headers: [], name: AGY_MCP_SERVER, type: 'http', url: mcp.urlForOperation(key) }]
++        : undefined,
 +      agentType: 'antigravity',
 +      askUserBridge: bridge,
 +      command: config.agyCommand,
@@ -16440,19 +16438,33 @@ index 8c3f5ded6a..f3470372de 100644
  export * from './contact';
  export * from './dashboard';
 diff --git a/packages/heterogeneous-agents/src/adapters/antigravity/session.ts b/packages/heterogeneous-agents/src/adapters/antigravity/session.ts
-index 2a25ff9fef..f71fdfd102 100644
+index 2a25ff9fef..4afcffbda7 100644
 --- a/packages/heterogeneous-agents/src/adapters/antigravity/session.ts
 +++ b/packages/heterogeneous-agents/src/adapters/antigravity/session.ts
-@@ -112,6 +112,8 @@ export interface AntigravityAcpSessionOptions extends AcpAgentSessionOptions {
+@@ -112,6 +112,22 @@ export interface AntigravityAcpSessionOptions extends AcpAgentSessionOptions {
    askUserBridge?: AskUserBridge;
    onModel?: (model: string) => void;
    prompt: AntigravityAcpPromptBlock[];
++  /**
++   * MCP servers for a new session (`session/new` `mcpServers`; agy advertises
++   * `mcpCapabilities.http`). Unlike a workspace `.agents/mcp_config.json`, they
++   * are connected before the first prompt.
++   */
++  mcpServers?: AntigravityAcpMcpServer[];
 +  /** Appended to agy's own system prompt for this session (agy advertises `systemPrompt.append`). */
 +  systemPromptAppend?: string;
++}
++
++/** An ACP HTTP MCP server entry. */
++export interface AntigravityAcpMcpServer {
++  headers: Array<{ name: string; value: string }>;
++  name: string;
++  type: 'http';
++  url: string;
  }
  
  export const buildAntigravityAcpPrompt = (
-@@ -411,7 +413,12 @@ export class AntigravityAcpSession extends AcpAgentSession<
+@@ -411,7 +427,12 @@ export class AntigravityAcpSession extends AcpAgentSession<
    private async openSession(
      initialized: AntigravityAcpInitializeResult,
    ): Promise<AntigravityAcpSessionResult> {
@@ -16460,7 +16472,7 @@ index 2a25ff9fef..f71fdfd102 100644
 +    const append = this.options.systemPromptAppend;
 +    const params = {
 +      cwd: this.options.cwd,
-+      mcpServers: [],
++      mcpServers: this.options.mcpServers ?? [],
 +      ...(append && { _meta: { antigravity: { systemPrompt: { append } } } }),
 +    };
      const resumeSessionId = this.options.resumeSessionId;
@@ -17407,7 +17419,7 @@ index 0000000000..139ee2da4f
 +  return prepared;
 +};
 diff --git a/packages/heterogeneous-agents/src/core/acp/spawnAgent.ts b/packages/heterogeneous-agents/src/core/acp/spawnAgent.ts
-index 303d3136fa..295523b3e3 100644
+index 303d3136fa..34c90fa031 100644
 --- a/packages/heterogeneous-agents/src/core/acp/spawnAgent.ts
 +++ b/packages/heterogeneous-agents/src/core/acp/spawnAgent.ts
 @@ -184,7 +184,12 @@ export const spawnAntigravityAcpAgent = async (
@@ -17424,10 +17436,11 @@ index 303d3136fa..295523b3e3 100644
      onEvents: bridge.onEvents,
      onRawMessage: teeAcpRawStdout(options.onRawStdout),
      onRuntimeStatus: () => {},
-@@ -194,6 +199,7 @@ export const spawnAntigravityAcpAgent = async (
+@@ -194,6 +199,8 @@ export const spawnAntigravityAcpAgent = async (
      prompt,
      resumeSessionId: options.resumeSessionId,
      sessionId: options.operationId,
++    mcpServers: options.acpMcpServers,
 +    systemPromptAppend: options.systemPromptAppend,
    });
    return createAcpSpawnHandle(bridge, session, undefined, {
@@ -18008,7 +18021,7 @@ index 0000000000..3bba683e57
 +  });
 +});
 diff --git a/packages/heterogeneous-agents/src/spawn/spawnAgent.ts b/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
-index 3fdc5d46d2..2e4288cc98 100644
+index 3fdc5d46d2..b38f5708ab 100644
 --- a/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
 +++ b/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
 @@ -43,6 +43,11 @@ import {
@@ -18048,12 +18061,19 @@ index 3fdc5d46d2..2e4288cc98 100644
    /** Initial model selected through the agent protocol after session setup (Droid/TRAE ACP). */
    initialModel?: string;
    /**
-@@ -93,6 +107,13 @@ export interface SpawnAgentOptions {
+@@ -93,6 +107,20 @@ export interface SpawnAgentOptions {
     * plain string this is unused.
     */
    inputOptions?: BuildAgentInputOptions;
 +  /** Opt into ordinary-assistant isolation. Omit to preserve existing external-agent behavior. */
 +  integrationMode?: SpawnIntegrationMode;
++  /** (Antigravity only) HTTP MCP servers connected when the ACP session is created. */
++  acpMcpServers?: Array<{
++    headers: Array<{ name: string; value: string }>;
++    name: string;
++    type: 'http';
++    url: string;
++  }>;
 +  /**
 +   * (Antigravity only) Text agy appends to its own system prompt for the new
 +   * session (`_meta.antigravity.systemPrompt.append` of `session/new`).
@@ -18062,7 +18082,7 @@ index 3fdc5d46d2..2e4288cc98 100644
    /**
     * (Claude Code only) Keep stdin open while the session can still use input,
     * exposing `sendUserMessage` / `interruptTurn` on the handle. Runtime end is
-@@ -208,6 +229,12 @@ export interface SpawnAgentHandle {
+@@ -208,6 +236,12 @@ export interface SpawnAgentHandle {
     * message as a new turn instead.
     */
    sendUserMessage?: (prompt: AgentPromptInput, options?: { uuid?: string }) => Promise<boolean>;
@@ -18075,7 +18095,7 @@ index 3fdc5d46d2..2e4288cc98 100644
    /**
     * The agent's native session id, extracted from the `system:init` event.
     * Available after the `events` async iterable has been fully consumed.
-@@ -341,6 +368,35 @@ const stopStartedProcess = async (
+@@ -341,6 +375,35 @@ const stopStartedProcess = async (
   * child already started for it.
   */
  export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgentHandle> => {
@@ -18111,7 +18131,7 @@ index 3fdc5d46d2..2e4288cc98 100644
    if (options.agentType === 'trae') return spawnTraeAcpAgent(options);
  
    const command = resolveHeterogeneousAgentCommand(options.agentType, options.command);
-@@ -371,7 +427,7 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
+@@ -371,7 +434,7 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
    // other conversation is not answering it.
    const runtime = getHarnessRuntime(options.agentType);
    const lobeHubCli =
@@ -18120,7 +18140,7 @@ index 3fdc5d46d2..2e4288cc98 100644
        ? await runtime.prepareConversationInput(options.prompt, {
            extraArgs: options.extraArgs ?? [],
            resumed: Boolean(options.resumeSessionId),
-@@ -405,11 +461,6 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
+@@ -405,11 +468,6 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
      ...promptPlan,
      args: [...lobeHubCli.args, ...(systemPrompt?.args ?? []), ...promptPlan.args],
    };
@@ -18132,7 +18152,7 @@ index 3fdc5d46d2..2e4288cc98 100644
    // Codex builds each shell command's env from `[shell_environment_policy]`,
    // not from its own process env, so a user's `inherit = "core"` strips the
    // run context `lh` needs. Forward it as `shell_environment_policy.set.*`
-@@ -450,6 +501,8 @@ const spawnCliAgent = async (
+@@ -450,6 +508,8 @@ const spawnCliAgent = async (
    // Without, a picked mode still applies and fails closed (never bypass).
    const permissionMode = options.agentType === 'claude-code' ? options.permissionMode : undefined;
    const permissionPrompts = claudeLiveInput && !!options.askUserBridge;
@@ -18141,7 +18161,7 @@ index 3fdc5d46d2..2e4288cc98 100644
    const args = getHarnessArgsBuilder(options.agentType)({
      configArgs:
        options.agentType === 'codex'
-@@ -458,6 +511,7 @@ const spawnCliAgent = async (
+@@ -458,6 +518,7 @@ const spawnCliAgent = async (
      extraArgs: options.extraArgs ?? [],
      includePartialMessages: options.includePartialMessages ?? false,
      inputArgs: inputPlan.args,
@@ -18149,7 +18169,7 @@ index 3fdc5d46d2..2e4288cc98 100644
      liveInput: claudeLiveInput,
      permissionMode,
      permissionPrompts,
-@@ -678,26 +732,30 @@ const spawnCliAgent = async (
+@@ -678,26 +739,30 @@ const spawnCliAgent = async (
    // Wait for the images only now that stdout is read: when the child exits,
    // Node drains its unread stdio, so output (and the `end` that finishes
    // `events`) the listeners above were not there for is gone.
@@ -18195,7 +18215,7 @@ index 3fdc5d46d2..2e4288cc98 100644
      // The prompt can land in the same tick as the cancel; the race above
      // would then have picked the prompt.
      if (options.signal?.aborted) throw options.signal.reason ?? new Error('Agent start-up aborted');
-@@ -709,7 +767,10 @@ const spawnCliAgent = async (
+@@ -709,7 +774,10 @@ const spawnCliAgent = async (
      await stopStartedProcess(proc, exit, detached);
      throw error;
    }
@@ -18207,7 +18227,7 @@ index 3fdc5d46d2..2e4288cc98 100644
      // Exited before its input was ready; the handle reports how.
    } else if (claudeLive) {
      claudeLive.send(stdinPayload);
-@@ -781,6 +842,24 @@ const spawnCliAgent = async (
+@@ -781,6 +849,24 @@ const spawnCliAgent = async (
        return pipeline.sessionId;
      },
      stderr,
