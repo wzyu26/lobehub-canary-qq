@@ -141,10 +141,10 @@ index 0000000000..f77d469746
 +随后恢复事先记录的旧主应用镜像。保留聊天数据、新增表、每位用户的四个卷和服务凭据文件；不要运行 `down --volumes`，不要删除 state 来 “重试” 模型。恢复新版本时先接收旧事件并将未收尾任务标为中断，再开放新任务。已经提交的写工具只取原回执，不重新执行。
 diff --git a/apps/claude-code-worker/Dockerfile b/apps/claude-code-worker/Dockerfile
 new file mode 100644
-index 0000000000..ee2634e017
+index 0000000000..2f8e73011e
 --- /dev/null
 +++ b/apps/claude-code-worker/Dockerfile
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,74 @@
 +# Build from the repository root. Pin the official CLI independently of the app.
 +FROM oven/bun:1.4.4-debian AS build
 +WORKDIR /app
@@ -170,6 +170,21 @@ index 0000000000..ee2634e017
 +ARG CLAUDE_CODE_VERSION=2.1.301
 +RUN npm install --global @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && claude --version
 +
++# Google's Antigravity CLI, from its official installer (which verifies the
++# download's sha512). One self-contained glibc binary; it never updates itself
++# in the read-only worker (AGY_CLI_DISABLE_AUTO_UPDATE), a new image brings a
++# new version.
++FROM debian:trixie-slim AS agy
++# The installer fetches the latest release; change this to rebuild a cached layer.
++ARG AGY_INSTALL_STAMP=1.5.30
++RUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl tar && \
++    rm -rf /var/lib/apt/lists/* && \
++    mkdir -p /tmp/agy-home && \
++    HOME=/tmp/agy-home bash -c 'curl -fsSL https://antigravity.google/install.sh | bash' && \
++    install -m 0755 /tmp/agy-home/.local/bin/agy /usr/local/bin/agy && \
++    rm -rf /tmp/agy-home && \
++    AGY_CLI_DISABLE_AUTO_UPDATE=1 HOME=/tmp /usr/local/bin/agy --version
++
 +FROM oven/bun:1.4.4-debian AS worker
 +ARG CLAUDE_CODE_VERSION=2.1.301
 +ARG LOBEHUB_BUILD_REVISION
@@ -181,10 +196,13 @@ index 0000000000..ee2634e017
 +    chown -R claude:claude /home/claude /workspace /state
 +# Preserve the official install.cjs-selected native binary and npm bin link.
 +COPY --from=claude /usr/local /usr/local
++COPY --from=agy /usr/local/bin/agy /usr/local/bin/agy
 +COPY --from=build /worker/index.js /app/worker.js
 +COPY --from=build /worker/node_modules /app/node_modules
 +COPY --from=build /app/apps/claude-code-worker/scripts/smokeWorkerStartup.mjs /app/smokeWorkerStartup.mjs
-+ENV CLAUDE_CODE_COMMAND=/usr/local/bin/claude \
++ENV ANTIGRAVITY_COMMAND=/usr/local/bin/agy \
++    AGY_CLI_DISABLE_AUTO_UPDATE=1 \
++    CLAUDE_CODE_COMMAND=/usr/local/bin/claude \
 +    CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION} \
 +    LOBEHUB_BUILD_REVISION=${LOBEHUB_BUILD_REVISION} \
 +    CLAUDE_CODE_HOME=/home/claude \
@@ -882,6 +900,651 @@ index 0000000000..7ebefc246d
 +  assertWorkerStartup(process.argv[2]);
 +  console.info('Worker module startup smoke passed');
 +}
+diff --git a/apps/claude-code-worker/src/agySession.test.ts b/apps/claude-code-worker/src/agySession.test.ts
+new file mode 100644
+index 0000000000..38af7d6772
+--- /dev/null
++++ b/apps/claude-code-worker/src/agySession.test.ts
+@@ -0,0 +1,219 @@
++import { mkdtemp, readFile, rm } from 'node:fs/promises';
++import os from 'node:os';
++import path from 'node:path';
++import { PassThrough } from 'node:stream';
++
++import type { AskUserBridge } from '@lobechat/heterogeneous-agents/askUser';
++import type {
++  LobeBuiltinMcpServer,
++  McpOperationOptions,
++} from '@lobechat/heterogeneous-agents/builtinMcp';
++import type { SpawnAgentHandle, SpawnAgentOptions } from '@lobechat/heterogeneous-agents/spawn';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++
++import { AgyToolCallLedger, buildAgySystemPrompt, startAgySession } from './agySession';
++import type { WorkerApi } from './api';
++import { runOperation } from './runner';
++import { testClaim, testConfig, testEvent } from './testUtils';
++import { mapToolEvent } from './toolBridge';
++
++const tool = {
++  apiName: 'search',
++  description: 'Search the web.\nLonger details.',
++  identifier: 'lobe-web-browsing',
++  inputSchema: { properties: { q: { type: 'string' } }, type: 'object' as const },
++  name: 'lobe-web-browsing____search',
++  type: 'builtin',
++};
++
++const announce = (toolCallId: string, args: Record<string, unknown>, name = tool.name) =>
++  testEvent('tool_start', {
++    toolCallId,
++    toolCalling: {
++      apiName: 'call_mcp_tool',
++      arguments: JSON.stringify({ Arguments: args, ServerName: 'lobe', ToolName: name }),
++      id: toolCallId,
++      identifier: 'antigravity',
++      type: 'default',
++    },
++  });
++
++describe('an Antigravity turn', () => {
++  let root: string;
++  let registered: Map<string, { bridge: AskUserBridge; options: McpOperationOptions }>;
++  const mcp = {
++    registerOperation: (id: string, bridge: AskUserBridge, options: McpOperationOptions) => {
++      registered.set(id, { bridge, options });
++      return bridge;
++    },
++    unregisterOperation: (id: string) => registered.delete(id),
++    urlForOperation: (id: string) => `http://127.0.0.1:1234/mcp?op=${id}`,
++  } as unknown as LobeBuiltinMcpServer;
++
++  beforeEach(async () => {
++    root = await mkdtemp(path.join(os.tmpdir(), 'agy-session-'));
++    registered = new Map();
++  });
++  afterEach(async () => {
++    await rm(root, { force: true, recursive: true });
++  });
++
++  it('names LobeHub tools in the appended system prompt, before the assistant’s own', () => {
++    const prompt = buildAgySystemPrompt({
++      ...testClaim().request,
++      harness: 'antigravity',
++      systemPrompt: 'Assistant role',
++      tools: [tool],
++    });
++    expect(prompt).toContain('call_mcp_tool');
++    expect(prompt).toContain('- lobe-web-browsing____search: Search the web.');
++    expect(prompt).not.toContain('Longer details');
++    expect(prompt.endsWith('Assistant role')).toBe(true);
++  });
++
++  it('matches agy’s MCP request to the tool call it announced', async () => {
++    const ledger = new AgyToolCallLedger(1000);
++    ledger.observe(announce('call_a', { q: 'one' }));
++    ledger.observe(announce('call_b', { q: 'two' }));
++    // Same tool and arguments first, whatever the order.
++    expect(await ledger.resolve(tool.name, { q: 'two' })).toBe('call_b');
++    // A request that arrives before its announcement waits for it.
++    const pending = ledger.resolve('other', { x: 1 });
++    ledger.observe(announce('call_c', { x: 1 }, 'other'));
++    expect(await pending).toBe('call_c');
++    // Arguments that changed on the way still find the oldest call of that tool.
++    expect(await ledger.resolve(tool.name, { q: 'ONE' })).toBe('call_a');
++    // Calls to agy's own tools are not LobeHub's.
++    ledger.observe(
++      testEvent('tool_start', {
++        toolCallId: 'call_d',
++        toolCalling: { apiName: 'read_file', arguments: '{}', id: 'call_d' },
++      }),
++    );
++    expect(await new AgyToolCallLedger(10).resolve('read_file', {})).toMatch(/^agy-/);
++  });
++
++  it('runs unmodified agy with LobeHub’s tools in its workspace config and cleans up', async () => {
++    const config = testConfig(root);
++    let options!: SpawnAgentOptions;
++    let configDuringRun = '';
++    let finish!: () => void;
++    const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
++      (resolve) => (finish = () => resolve({ code: 0, signal: null })),
++    );
++    const spawn = vi.fn(async (given: SpawnAgentOptions): Promise<SpawnAgentHandle> => {
++      options = given;
++      configDuringRun = await readFile(
++        path.join(config.agyWorkspaceDir, '.agents', 'mcp_config.json'),
++        'utf8',
++      );
++      return {
++        events: (async function* () {})(),
++        exit,
++        kill: vi.fn(),
++        pid: 1,
++        sessionId: undefined,
++        stderr: new PassThrough(),
++      };
++    });
++    const session = await startAgySession({
++      config,
++      key: 'operation-1',
++      mcp,
++      prompt: 'hello',
++      request: {
++        ...testClaim().request,
++        harness: 'antigravity',
++        model: 'gemini-4-neon-high',
++        tools: [tool],
++      },
++      spawn,
++    });
++    expect(options).toMatchObject({
++      agentType: 'antigravity',
++      command: config.agyCommand,
++      cwd: config.agyWorkspaceDir,
++      extraArgs: ['--model', 'gemini-4-neon-high'],
++      inheritEnv: false,
++      prompt: 'hello',
++    });
++    expect(options.integrationMode).toBeUndefined();
++    expect(options.env).not.toHaveProperty('LOBEHUB_WORKER_TOKEN_FILE');
++    expect(options.systemPromptAppend).toContain('Assistant role');
++    expect(JSON.parse(configDuringRun)).toEqual({
++      mcpServers: { lobe: { serverUrl: 'http://127.0.0.1:1234/mcp?op=operation-1' } },
++    });
++    // agy asks through ACP elicitation, so LobeHub's own question tool stays out.
++    expect(registered.get('operation-1')?.options.includeAskUser).toBe(false);
++
++    finish();
++    await session.dispose();
++    expect(registered.size).toBe(0);
++    await expect(
++      readFile(path.join(config.agyWorkspaceDir, '.agents', 'mcp_config.json')),
++    ).rejects.toThrow();
++  });
++
++  it('shows a LobeHub tool called through call_mcp_tool as that tool', () => {
++    const mapped = mapToolEvent(announce('call_a', { q: 'x' }), [tool], new Map(), 'antigravity');
++    expect(mapped.data.toolCalling).toMatchObject({
++      apiName: 'search',
++      arguments: '{"q":"x"}',
++      id: 'call_a',
++      identifier: 'lobe-web-browsing',
++      type: 'builtin',
++    });
++    // agy's own tools and other servers keep their names.
++    const other = announce('call_b', {}, 'unknown-tool');
++    expect(mapToolEvent(other, [tool], new Map(), 'antigravity').data.toolCalling.apiName).toBe(
++      'call_mcp_tool',
++    );
++  });
++
++  it('serves an antigravity claim through agy and never prewarms for it', async () => {
++    const config = testConfig(root);
++    const clear = vi.fn(async () => {});
++    const take = vi.fn();
++    const prepare = vi.fn(async () => {});
++    const spawn = vi.fn(
++      async (given: SpawnAgentOptions): Promise<SpawnAgentHandle> => ({
++        events: (async function* () {
++          yield { ...testEvent('agent_runtime_end'), operationId: given.operationId };
++        })(),
++        exit: Promise.resolve({ code: 0, signal: null }),
++        kill: vi.fn(),
++        pid: 1,
++        sessionId: undefined,
++        stderr: new PassThrough(),
++      }),
++    );
++    const finished: any[] = [];
++    const api = {
++      post: vi.fn(async (route: string, body: any) => {
++        if (route.endsWith('/finish')) finished.push(body);
++        if (route.endsWith('/heartbeat'))
++          return { leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(), status: 'running' };
++        if (route.endsWith('/events')) return { acceptedSequence: body.events.at(-1).sequence };
++        return {};
++      }),
++    } as unknown as WorkerApi;
++    await runOperation(
++      testClaim({
++        request: { ...testClaim().request, harness: 'antigravity', model: 'gemini-4-neon-high' },
++      }),
++      {
++        api,
++        config,
++        mcp,
++        prewarmer: { clear, prepare, take } as any,
++        signal: new AbortController().signal,
++        spawn,
++      },
++    );
++    expect(spawn.mock.calls[0][0].agentType).toBe('antigravity');
++    expect(clear).toHaveBeenCalled();
++    expect(take).not.toHaveBeenCalled();
++    expect(prepare).not.toHaveBeenCalled();
++    expect(finished.at(-1)).toMatchObject({ status: 'completed' });
++  });
++});
+diff --git a/apps/claude-code-worker/src/agySession.ts b/apps/claude-code-worker/src/agySession.ts
+new file mode 100644
+index 0000000000..775ead0736
+--- /dev/null
++++ b/apps/claude-code-worker/src/agySession.ts
+@@ -0,0 +1,266 @@
++import { randomUUID } from 'node:crypto';
++import { mkdir, rm, writeFile } from 'node:fs/promises';
++import path from 'node:path';
++
++import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
++import { AskUserBridge } from '@lobechat/heterogeneous-agents/askUser';
++import type { LobeBuiltinMcpServer } from '@lobechat/heterogeneous-agents/builtinMcp';
++import type {
++  ClaudeCodeAssistantRequest,
++  ClaudeCodeAssistantTool,
++} from '@lobechat/heterogeneous-agents/protocol';
++import {
++  type AgentPromptInput,
++  spawnAgent,
++  type SpawnAgentHandle,
++} from '@lobechat/heterogeneous-agents/spawn';
++
++import type { CliSession, CliSessionBinding } from './cliSession';
++import type { WorkerConfig } from './config';
++import { agyCliEnvironment } from './config';
++
++/** The MCP server name agy shows the model, as `call_mcp_tool`'s `ServerName`. */
++export const AGY_MCP_SERVER = 'lobe';
++
++const describe = (tool: ClaudeCodeAssistantTool) => {
++  const line = tool.description.split('\n').find((text) => text.trim()) ?? '';
++  return line.trim().slice(0, 200);
++};
++
++/**
++ * What LobeHub adds to agy's own system prompt. agy does not list MCP tools by
++ * name: it calls them through `call_mcp_tool` and keeps each schema in a file.
++ * Without the names here the model searches its workspace for them first,
++ * which once cost a probe turn 250k tokens.
++ */
++export const buildAgySystemPrompt = (request: ClaudeCodeAssistantRequest): string => {
++  const parts = [
++    'You are answering a conversation in LobeHub, a chat app. The user reads your replies there.',
++  ];
++  if (request.tools.length > 0) {
++    parts.push(
++      [
++        `LobeHub's tools are on the MCP server "${AGY_MCP_SERVER}". Call one with call_mcp_tool,`,
++        `ServerName "${AGY_MCP_SERVER}", ToolName as listed below and Arguments matching its input`,
++        `schema (the file ~/.gemini/antigravity-cli/mcp/${AGY_MCP_SERVER}/<ToolName>.json).`,
++        'Do not search the workspace for these tools.',
++        '',
++        ...request.tools.map((tool) => `- ${tool.name}: ${describe(tool)}`),
++      ].join('\n'),
++    );
++  }
++  if (request.systemPrompt) parts.push(request.systemPrompt);
++  return parts.join('\n\n');
++};
++
++/** Key-order-independent JSON, to compare the arguments of one call seen twice. */
++const canonical = (value: unknown): string =>
++  JSON.stringify(value, (_key, item) =>
++    item && typeof item === 'object' && !Array.isArray(item)
++      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)))
++      : item,
++  );
++
++interface AgyCall {
++  args: string;
++  id: string;
++  name: string;
++}
++
++/**
++ * agy's MCP requests carry no tool call id, unlike Claude Code's
++ * `claudecode/toolUseId`. Its ACP stream announces each call
++ * (`call_mcp_tool` with server, tool and arguments) before running it, so the
++ * MCP request is matched to the announced call: same tool and arguments, else
++ * the oldest unmatched call of that tool. The LobeHub tool card and its result
++ * then share one id.
++ */
++export class AgyToolCallLedger {
++  private announced: AgyCall[] = [];
++  private waiters = new Set<() => void>();
++
++  constructor(private readonly waitMs = 10_000) {}
++
++  observe(event: AgentStreamEvent) {
++    if (event.type !== 'tool_start') return;
++    const calling = event.data?.toolCalling as Record<string, unknown> | undefined;
++    if (calling?.apiName !== 'call_mcp_tool' || typeof calling.arguments !== 'string') return;
++    try {
++      const input = JSON.parse(calling.arguments);
++      if (input?.ServerName !== AGY_MCP_SERVER || typeof input.ToolName !== 'string') return;
++      const id = (event.data?.toolCallId ?? calling.id) as unknown;
++      if (typeof id !== 'string' || !id) return;
++      this.announced.push({ args: canonical(input.Arguments ?? {}), id, name: input.ToolName });
++    } catch {
++      return;
++    }
++    for (const wake of [...this.waiters]) wake();
++  }
++
++  async resolve(name: string, args: Record<string, unknown>): Promise<string> {
++    const deadline = Date.now() + this.waitMs;
++    for (;;) {
++      const id = this.take(name, canonical(args));
++      if (id) return id;
++      const left = deadline - Date.now();
++      // Not announced in time: the call still runs, under an id of its own.
++      if (left <= 0) return `agy-${randomUUID()}`;
++      await new Promise<void>((resolve) => {
++        const wake = () => {
++          clearTimeout(timer);
++          this.waiters.delete(wake);
++          resolve();
++        };
++        const timer = setTimeout(wake, left);
++        this.waiters.add(wake);
++      });
++    }
++  }
++
++  private take(name: string, args: string): string | undefined {
++    const exact = this.announced.findIndex((call) => call.name === name && call.args === args);
++    const index = exact >= 0 ? exact : this.announced.findIndex((call) => call.name === name);
++    if (index < 0) return undefined;
++    return this.announced.splice(index, 1)[0].id;
++  }
++}
++
++interface StartAgySessionOptions {
++  bridge?: AskUserBridge;
++  config: WorkerConfig;
++  key: string;
++  mcp: LobeBuiltinMcpServer;
++  /** The turn's prompt, its images already inlined: agy takes it when the session starts. */
++  prompt: AgentPromptInput;
++  request: ClaudeCodeAssistantRequest;
++  spawn?: typeof spawnAgent;
++}
++
++/**
++ * One `agy acp` process for one LobeHub turn: a fresh ACP session (history
++ * comes packed in the prompt, as for Claude Code), LobeHub's system prompt
++ * appended to agy's own, and LobeHub's tools served by the worker's loopback
++ * MCP server through the workspace's `.agents/mcp_config.json`. The CLI is the
++ * unmodified official binary signed in with the owner's Google account.
++ */
++export const startAgySession = async ({
++  bridge: givenBridge,
++  config,
++  key,
++  mcp,
++  prompt,
++  request,
++  spawn = spawnAgent,
++}: StartAgySessionOptions): Promise<CliSession> => {
++  let binding: CliSessionBinding | undefined;
++  const bridge =
++    givenBridge ?? new AskUserBridge(key, { getStepIndex: () => binding?.getStepIndex() ?? 0 });
++  const mcpConfig = path.join(config.agyWorkspaceDir, '.agents', 'mcp_config.json');
++  let registered = false;
++  let handle: SpawnAgentHandle | undefined;
++  let exited = false;
++  let disposal: Promise<void> | undefined;
++  const ledger = new AgyToolCallLedger();
++
++  const release = async () => {
++    if (registered) mcp.unregisterOperation(key);
++    registered = false;
++    // The URL is only valid for this turn; never leave it for the next one.
++    await rm(mcpConfig, { force: true });
++  };
++
++  try {
++    mcp.registerOperation(key, bridge, {
++      tools: request.tools.map((tool) => ({
++        description: tool.description,
++        handler: async ({ operationId, toolCallId }, args) => {
++          if (operationId !== key) throw new Error('MCP operation mismatch');
++          if (!binding) throw new Error('Tool call before the turn started');
++          return binding.callTool(tool, toolCallId, args);
++        },
++        inputSchema: tool.inputSchema,
++        name: tool.name,
++      })),
++      // agy asks its own questions (ACP elicitation, served by the bridge).
++      includeAskUser: false,
++      onInvalidTool: (name, error) =>
++        console.error(
++          `Antigravity tool left out of this run: ${name}:`,
++          error instanceof Error ? error.message : 'invalid schema',
++        ),
++      resolveToolCallId: (name, args) => ledger.resolve(name, args),
++    });
++    registered = true;
++
++    await mkdir(path.dirname(mcpConfig), { mode: 0o700, recursive: true });
++    await writeFile(
++      mcpConfig,
++      JSON.stringify({
++        mcpServers: request.tools.length
++          ? { [AGY_MCP_SERVER]: { serverUrl: mcp.urlForOperation(key) } }
++          : {},
++      }),
++      { mode: 0o600 },
++    );
++
++    const extraArgs: string[] = [];
++    // agy's model ids already carry the thinking level (`gemini-4-neon-high`).
++    if (request.model !== 'default') extraArgs.push('--model', request.model);
++
++    handle = await spawn({
++      agentType: 'antigravity',
++      askUserBridge: bridge,
++      command: config.agyCommand,
++      cwd: config.agyWorkspaceDir,
++      env: agyCliEnvironment(config),
++      extraArgs,
++      inheritEnv: false,
++      operationId: key,
++      prompt,
++      systemPromptAppend: buildAgySystemPrompt(request),
++    });
++  } catch (error) {
++    await release();
++    throw error;
++  }
++
++  const spawned = handle;
++  // No raw stderr logging: it can contain account identifiers or tool arguments.
++  spawned.stderr.resume();
++  void spawned.exit.then(
++    () => (exited = true),
++    () => (exited = true),
++  );
++
++  return {
++    bind: (next) => {
++      binding = next;
++    },
++    bridge,
++    dispose: () =>
++      (disposal ??= (async () => {
++        let escalation: ReturnType<typeof setTimeout> | undefined;
++        if (!exited) {
++          bridge.cancelAll('session_ended');
++          spawned.kill('SIGTERM');
++          escalation = setTimeout(() => spawned.kill('SIGKILL'), 3000);
++        }
++        try {
++          await spawned.exit;
++        } catch {
++          // A process that never started has nothing left to stop.
++        } finally {
++          clearTimeout(escalation);
++          await release();
++        }
++      })()),
++    get exited() {
++      return exited;
++    },
++    handle: spawned,
++    key,
++    observe: (event) => ledger.observe(event),
++    signature: 'antigravity',
++    startedAt: Date.now(),
++  };
++};
+diff --git a/apps/claude-code-worker/src/agyStatus.test.ts b/apps/claude-code-worker/src/agyStatus.test.ts
+new file mode 100644
+index 0000000000..6fd5077533
+--- /dev/null
++++ b/apps/claude-code-worker/src/agyStatus.test.ts
+@@ -0,0 +1,46 @@
++import { describe, expect, it, vi } from 'vitest';
++
++import { discoverAgyModels, parseAgyModels, readAgyAuthStatus } from './agyStatus';
++import { testConfig } from './testUtils';
++
++const config = testConfig('/tmp/worker');
++
++describe('the Antigravity CLI status', () => {
++  it('reads the model list agy prints after its progress line', () => {
++    expect(
++      parseAgyModels(
++        'Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n\ngemini-4-neon-high\tDuplicate\nbad id\tNope\n',
++      ),
++    ).toEqual([
++      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
++      { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' },
++    ]);
++  });
++
++  it('takes the sign-in state from the exit code only, in agy’s own environment', async () => {
++    const exec = vi.fn(async () => ({ stderr: '', stdout: 'Signed in as someone@example.com' }));
++    expect(await readAgyAuthStatus(config, exec)).toBe('logged_in');
++    expect(exec).toHaveBeenCalledWith(
++      config.agyCommand,
++      ['login', '--status'],
++      expect.objectContaining({
++        env: expect.objectContaining({ AGY_CLI_DISABLE_AUTO_UPDATE: '1', HOME: config.home }),
++      }),
++    );
++    // No service token or worker setting reaches agy.
++    expect(JSON.stringify(exec.mock.calls)).not.toContain('service-secret');
++
++    const signedOut = Object.assign(new Error('not signed in'), { code: 1 });
++    expect(await readAgyAuthStatus(config, vi.fn().mockRejectedValue(signedOut))).toBe(
++      'logged_out',
++    );
++    const missing = Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' });
++    expect(await readAgyAuthStatus(config, vi.fn().mockRejectedValue(missing))).toBe('unknown');
++  });
++
++  it('refuses an empty model list', async () => {
++    await expect(
++      discoverAgyModels(config, vi.fn(async () => ({ stderr: '', stdout: 'Fetching…\n' }))),
++    ).rejects.toThrow('no models');
++  });
++});
+diff --git a/apps/claude-code-worker/src/agyStatus.ts b/apps/claude-code-worker/src/agyStatus.ts
+new file mode 100644
+index 0000000000..71e89a0353
+--- /dev/null
++++ b/apps/claude-code-worker/src/agyStatus.ts
+@@ -0,0 +1,90 @@
++import { execFile } from 'node:child_process';
++import { access, constants } from 'node:fs/promises';
++import { promisify } from 'node:util';
++
++import type { AntigravityWorkerCapabilities, ClaudeCodeAuthStatus } from '@lobechat/types';
++
++import type { WorkerConfig } from './config';
++import { agyCliEnvironment } from './config';
++
++const execute = promisify(execFile);
++
++type Exec = (
++  command: string,
++  args: string[],
++  options: { env: Record<string, string>; maxBuffer: number; timeout: number },
++) => Promise<{ stderr: string; stdout: string }>;
++
++const run = (config: WorkerConfig, args: string[], exec: Exec) =>
++  exec(config.agyCommand, args, {
++    env: agyCliEnvironment(config),
++    maxBuffer: 256 * 1024,
++    timeout: 30_000,
++  });
++
++/** Whether this worker image ships the Antigravity CLI at all. */
++export const hasAgy = async (config: WorkerConfig) => {
++  try {
++    await access(config.agyCommand, constants.X_OK);
++    return true;
++  } catch {
++    return false;
++  }
++};
++
++/**
++ * `agy login --status` exits 0 when signed in and 1 when not. Its output names
++ * the account, so only the exit code is read and nothing is logged.
++ */
++export const readAgyAuthStatus = async (
++  config: WorkerConfig,
++  exec: Exec = execute as unknown as Exec,
++): Promise<ClaudeCodeAuthStatus> => {
++  try {
++    await run(config, ['login', '--status'], exec);
++    return 'logged_in';
++  } catch (error) {
++    return (error as { code?: unknown }).code === 1 ? 'logged_out' : 'unknown';
++  }
++};
++
++/**
++ * `agy models` prints one `<id>\t<label>` line per model the account can use,
++ * after a progress line. These ids (such as `gemini-4-neon-high`) are what
++ * ACP's `session/set_config_option` takes.
++ */
++export const parseAgyModels = (
++  stdout: string,
++): NonNullable<AntigravityWorkerCapabilities['models']> => {
++  const models: Array<{ id: string; label: string }> = [];
++  const seen = new Set<string>();
++  for (const line of stdout.split(/\r?\n/)) {
++    const [id, label] = line.split('\t').map((part) => part.trim());
++    if (!id || !label || !/^[\w.-]{1,128}$/.test(id) || seen.has(id)) continue;
++    seen.add(id);
++    models.push({ id, label: label.slice(0, 256) });
++  }
++  return models.slice(0, 100);
++};
++
++export const readAgyVersion = async (
++  config: WorkerConfig,
++  exec: Exec = execute as unknown as Exec,
++): Promise<string | undefined> => {
++  try {
++    const { stdout } = await run(config, ['--version'], exec);
++    return stdout.match(/\d+\.\d+\.\d+[\w.+-]*/)?.[0]?.slice(0, 64);
++  } catch {
++    return undefined;
++  }
++};
++
++export const discoverAgyModels = async (
++  config: WorkerConfig,
++  exec: Exec = execute as unknown as Exec,
++) => {
++  const { stdout } = await run(config, ['models'], exec);
++  const models = parseAgyModels(stdout);
++  if (models.length === 0) throw new Error('agy reported no models');
++  return models;
++};
 diff --git a/apps/claude-code-worker/src/api.test.ts b/apps/claude-code-worker/src/api.test.ts
 new file mode 100644
 index 0000000000..a086af0060
@@ -1757,15 +2420,16 @@ index 0000000000..06fa97fb09
 +});
 diff --git a/apps/claude-code-worker/src/cliSession.ts b/apps/claude-code-worker/src/cliSession.ts
 new file mode 100644
-index 0000000000..e517c754d9
+index 0000000000..b8f559088e
 --- /dev/null
 +++ b/apps/claude-code-worker/src/cliSession.ts
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,275 @@
 +import { createHash, randomUUID } from 'node:crypto';
 +import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 +import { tmpdir } from 'node:os';
 +import path from 'node:path';
 +
++import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
 +import { AskUserBridge } from '@lobechat/heterogeneous-agents/askUser';
 +import type { LobeBuiltinMcpServer } from '@lobechat/heterogeneous-agents/builtinMcp';
 +import type {
@@ -1804,6 +2468,8 @@ index 0000000000..e517c754d9
 +  handle: SpawnAgentHandle;
 +  /** Id the CLI's MCP URL and stream events carry; a real run's events are restamped. */
 +  key: string;
++  /** Sees every stream event of the run before it is stored (agy matches tool calls with it). */
++  observe?: (event: AgentStreamEvent) => void;
 +  signature: string;
 +  startedAt: number;
 +}
@@ -2096,14 +2762,18 @@ index 0000000000..026544e2bc
 +});
 diff --git a/apps/claude-code-worker/src/config.ts b/apps/claude-code-worker/src/config.ts
 new file mode 100644
-index 0000000000..0bec43613f
+index 0000000000..35c47dca03
 --- /dev/null
 +++ b/apps/claude-code-worker/src/config.ts
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,101 @@
 +import { readFile } from 'node:fs/promises';
 +import path from 'node:path';
 +
 +export interface WorkerConfig {
++  /** Google's Antigravity CLI. Used only when the file exists (images from now on ship it). */
++  agyCommand: string;
++  /** Where agy turns run: their own folder, with the per-turn MCP config in `.agents/`. */
++  agyWorkspaceDir: string;
 +  buildRevision: string;
 +  cliCommand: string;
 +  cliVersion: string;
@@ -2154,7 +2824,10 @@ index 0000000000..0bec43613f
 +  }
 +  const workerId = required('LOBEHUB_WORKER_ID');
 +  if (!/^[\w-]{1,128}$/.test(workerId)) throw new Error('Invalid worker id');
++  const workspaceDir = absolute('LOBEHUB_WORKER_WORKSPACE_DIR', '/workspace');
 +  return {
++    agyCommand: absolute('ANTIGRAVITY_COMMAND', '/usr/local/bin/agy'),
++    agyWorkspaceDir: path.join(workspaceDir, 'antigravity'),
 +    buildRevision: required('LOBEHUB_BUILD_REVISION'),
 +    cliCommand: absolute('CLAUDE_CODE_COMMAND', '/usr/local/bin/claude'),
 +    cliVersion: required('CLAUDE_CODE_VERSION'),
@@ -2168,12 +2841,27 @@ index 0000000000..0bec43613f
 +    stateDir: absolute('LOBEHUB_WORKER_STATE_DIR', '/state'),
 +    token,
 +    workerId,
-+    workspaceDir: absolute('LOBEHUB_WORKER_WORKSPACE_DIR', '/workspace'),
++    workspaceDir,
 +  };
 +};
 +
 +export const workerCliEnvironment = (config: WorkerConfig): Record<string, string> => ({
 +  CLAUDE_CONFIG_DIR: config.configDir,
++  HOME: config.home,
++  LANG: 'C.UTF-8',
++  PATH: '/usr/local/bin:/usr/bin:/bin',
++  TMPDIR: '/tmp',
++});
++
++/**
++ * The Antigravity CLI's environment: its login lives in the worker home
++ * (`~/.gemini/antigravity-cli`), stored as a file because a container has no
++ * keyring. The binary is part of the read-only image, so it must not try to
++ * replace itself; a new image brings a new version.
++ */
++export const agyCliEnvironment = (config: WorkerConfig): Record<string, string> => ({
++  AGY_CLI_DISABLE_AUTO_UPDATE: '1',
++  AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
 +  HOME: config.home,
 +  LANG: 'C.UTF-8',
 +  PATH: '/usr/local/bin:/usr/bin:/bin',
@@ -2575,10 +3263,10 @@ index 0000000000..7c2fc55bf1
 +}
 diff --git a/apps/claude-code-worker/src/login.test.ts b/apps/claude-code-worker/src/login.test.ts
 new file mode 100644
-index 0000000000..d91cff9c97
+index 0000000000..cd4d707769
 --- /dev/null
 +++ b/apps/claude-code-worker/src/login.test.ts
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,169 @@
 +import { EventEmitter } from 'node:events';
 +import { PassThrough } from 'node:stream';
 +
@@ -2592,11 +3280,12 @@ index 0000000000..d91cff9c97
 +  "If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&state=abc\n";
 +
 +/** A stand-in for `claude auth login`: prints the URL, exits 0 for the right code. */
-+const fakeCli = (expectedCode: string) => {
++const fakeCli = (expectedCode: string, urlLine = URL_LINE) => {
 +  const children: any[] = [];
-+  const spawn = vi.fn((_command: string, args: string[]) => {
++  const spawn = vi.fn((command: string, args: string[]) => {
 +    const child = new EventEmitter() as any;
 +    child.args = args;
++    child.command = command;
 +    child.stdout = new PassThrough();
 +    child.stderr = new PassThrough();
 +    child.stdin = new PassThrough();
@@ -2614,8 +3303,8 @@ index 0000000000..d91cff9c97
 +    });
 +    // The URL arrives split across chunks.
 +    setTimeout(() => {
-+      child.stdout.write(URL_LINE.slice(0, 60));
-+      child.stdout.write(URL_LINE.slice(60));
++      child.stdout.write(urlLine.slice(0, 60));
++      child.stdout.write(urlLine.slice(60));
 +    }, 5);
 +    children.push(child);
 +    return child;
@@ -2665,6 +3354,52 @@ index 0000000000..d91cff9c97
 +      { id: 'login-1', status: 'succeeded' },
 +    ]);
 +    expect(onSignedIn).toHaveBeenCalledTimes(1);
++    expect(onSignedIn).toHaveBeenCalledWith('claude-code');
++  });
++
++  it('signs agy in with Google and relays its link without the HTML escaping', async () => {
++    // agy prints the URL with `&amp;` between the query parameters.
++    const agyOutput =
++      'Open this URL in a browser to sign in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&amp;client_id=c&amp;state=s\n\nPaste the authorization code (or full callback URL) and press Enter:\n';
++    const { children, spawn } = fakeCli('4/0Abc-def', agyOutput);
++    const shutdown = new AbortController();
++    let polls = 0;
++    const onSignedIn = vi.fn();
++    const post = vi.fn(async (route: string, _body?: unknown) => {
++      if (route === '/login/report') return { ok: true };
++      polls += 1;
++      if (polls === 1) return { harness: 'antigravity', id: 'login-1' };
++      if (polls === 2) {
++        await vi.waitFor(() =>
++          expect(post.mock.calls.some(([sentTo]) => sentTo === '/login/report')).toBe(true),
++        );
++        return { code: '4/0Abc-def', harness: 'antigravity', id: 'login-1' };
++      }
++      shutdown.abort();
++      return { harness: 'antigravity', id: 'login-1' };
++    });
++    const config = testConfig('/tmp/worker');
++    await serveLogins({
++      api: { post } as unknown as WorkerApi,
++      config,
++      onSignedIn,
++      signal: shutdown.signal,
++      spawn: spawn as any,
++    });
++    expect(children[0].command).toBe(config.agyCommand);
++    expect(children[0].args).toEqual(['login', '--no-browser']);
++    const sent = post.mock.calls
++      .filter(([route]) => route === '/login/report')
++      .map(([, body]) => body);
++    expect(sent).toEqual([
++      {
++        id: 'login-1',
++        status: 'awaiting_code',
++        url: 'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=c&state=s',
++      },
++      { id: 'login-1', status: 'succeeded' },
++    ]);
++    expect(onSignedIn).toHaveBeenCalledWith('antigravity');
 +  });
 +
 +  it('reports a rejected code and stops a CLI whose login was cancelled', async () => {
@@ -2703,10 +3438,10 @@ index 0000000000..d91cff9c97
 +});
 diff --git a/apps/claude-code-worker/src/login.ts b/apps/claude-code-worker/src/login.ts
 new file mode 100644
-index 0000000000..9325c58796
+index 0000000000..0904c16de4
 --- /dev/null
 +++ b/apps/claude-code-worker/src/login.ts
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,217 @@
 +import { type ChildProcessWithoutNullStreams, spawn as spawnProcess } from 'node:child_process';
 +import { setTimeout as delay } from 'node:timers/promises';
 +
@@ -2714,11 +3449,21 @@ index 0000000000..9325c58796
 +
 +import type { WorkerApi } from './api';
 +import type { WorkerConfig } from './config';
-+import { workerCliEnvironment } from './config';
++import { agyCliEnvironment, workerCliEnvironment } from './config';
 +
-+/** The authorization page the official CLI asks the user to open. */
++type Harness = 'antigravity' | 'claude-code';
++
++/** The authorization page each official CLI asks the user to open. */
 +// Only a whole line counts: a chunk can end in the middle of the URL.
-+const AUTHORIZE_URL = /https:\/\/\S+\/oauth\/authorize\?\S+(?=\s)/;
++const AUTHORIZE_URL: Record<Harness, RegExp> = {
++  // agy prints Google's URL with `&` written as `&amp;`.
++  'antigravity': /https:\/\/accounts\.google\.com\/\S+(?=\s)/,
++  'claude-code': /https:\/\/\S+\/oauth\/authorize\?\S+(?=\s)/,
++};
++const CLI_NAME: Record<Harness, string> = {
++  'antigravity': 'The Antigravity CLI',
++  'claude-code': 'Claude Code',
++};
 +/** How long the CLI may take to print its URL, or to finish after the code. */
 +const CLI_STEP_TIMEOUT_MS = 60_000;
 +/** An unanswered login stops with the server's own expiry. */
@@ -2726,6 +3471,8 @@ index 0000000000..9325c58796
 +
 +interface LoginTask {
 +  code?: string;
++  /** Absent from servers that only sign in Claude Code. */
++  harness?: Harness;
 +  id: string;
 +}
 +
@@ -2735,12 +3482,15 @@ index 0000000000..9325c58796
 +  api: WorkerApi;
 +  config: WorkerConfig;
 +  /** Called after a successful sign-in, so the worker re-reads login and models at once. */
-+  onSignedIn: () => void;
++  onSignedIn: (harness: Harness) => void;
 +  signal: AbortSignal;
 +  spawn?: Spawn;
 +}
 +
-+/** One `claude auth login` process: prints the URL, then reads the pasted code. */
++/**
++ * One `claude auth login` or `agy login --no-browser` process: prints the URL,
++ * then reads the pasted code from stdin (neither needs a terminal).
++ */
 +class LoginProcess {
 +  codeSent = false;
 +  readonly url: Promise<string>;
@@ -2750,14 +3500,23 @@ index 0000000000..9325c58796
 +
 +  constructor(
 +    readonly id: string,
++    readonly harness: Harness,
 +    config: WorkerConfig,
 +    spawn: Spawn,
 +  ) {
-+    this.child = spawn(config.cliCommand, ['auth', 'login', '--claudeai'], {
-+      cwd: config.workspaceDir,
-+      env: buildAssistantEnvironment(workerCliEnvironment(config)),
-+      stdio: ['pipe', 'pipe', 'pipe'],
-+    });
++    this.child =
++      harness === 'antigravity'
++        ? spawn(config.agyCommand, ['login', '--no-browser'], {
++            cwd: config.home,
++            env: agyCliEnvironment(config),
++            stdio: ['pipe', 'pipe', 'pipe'],
++          })
++        : spawn(config.cliCommand, ['auth', 'login', '--claudeai'], {
++            cwd: config.workspaceDir,
++            env: buildAssistantEnvironment(workerCliEnvironment(config)),
++            stdio: ['pipe', 'pipe', 'pipe'],
++          });
++    const name = CLI_NAME[harness];
 +    this.exit = new Promise((resolve) => {
 +      this.child.once('exit', (code) => resolve(code));
 +      this.child.once('error', () => resolve(null));
@@ -2768,16 +3527,16 @@ index 0000000000..9325c58796
 +    this.url = new Promise((resolve, reject) => {
 +      const scan = (chunk: Buffer) => {
 +        output = (output + chunk.toString()).slice(-16_384);
-+        const match = output.match(AUTHORIZE_URL);
-+        if (match) resolve(match[0]);
++        const match = output.match(AUTHORIZE_URL[harness]);
++        if (match) resolve(match[0].replaceAll('&amp;', '&'));
 +      };
 +      this.child.stdout.on('data', scan);
 +      this.child.stderr.on('data', scan);
 +      void this.exit.then(() =>
-+        reject(new Error('Claude Code exited before showing a sign-in link')),
++        reject(new Error(`${name} exited before showing a sign-in link`)),
 +      );
 +      setTimeout(
-+        () => reject(new Error('Claude Code did not show a sign-in link')),
++        () => reject(new Error(`${name} did not show a sign-in link`)),
 +        CLI_STEP_TIMEOUT_MS,
 +      ).unref?.();
 +    });
@@ -2849,6 +3608,7 @@ index 0000000000..9325c58796
 +        }
 +        continue;
 +      }
++      if (task && task.harness !== undefined && !(task.harness in CLI_NAME)) task = null;
 +      if (!task || task.id !== active?.id) {
 +        // Cancelled, expired or replaced: the waiting CLI must not take a later code.
 +        active?.stop();
@@ -2856,7 +3616,7 @@ index 0000000000..9325c58796
 +      }
 +      if (!task) continue;
 +      if (!active) {
-+        const login = new LoginProcess(task.id, config, spawn);
++        const login = new LoginProcess(task.id, task.harness ?? 'claude-code', config, spawn);
 +        active = login;
 +        // Publishing the URL must not hold up the poll: a cancel can arrive meanwhile.
 +        void login.url.then(
@@ -2884,12 +3644,15 @@ index 0000000000..9325c58796
 +          signedIn
 +            ? { id: login.id, status: 'succeeded' }
 +            : {
-+                error: 'Claude did not accept the code. Copy the whole code and try again.',
++                error:
++                  login.harness === 'antigravity'
++                    ? 'Google did not accept the code. Start again and paste the new code.'
++                    : 'Claude did not accept the code. Copy the whole code and try again.',
 +                id: login.id,
 +                status: 'failed',
 +              },
 +        );
-+        if (signedIn) onSignedIn();
++        if (signedIn) onSignedIn(login.harness);
 +      }
 +    }
 +  } finally {
@@ -4109,10 +4872,10 @@ index 0000000000..d3f9ec40f8
 +});
 diff --git a/apps/claude-code-worker/src/runner.ts b/apps/claude-code-worker/src/runner.ts
 new file mode 100644
-index 0000000000..8d0f4a949a
+index 0000000000..a4f2383ad1
 --- /dev/null
 +++ b/apps/claude-code-worker/src/runner.ts
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,316 @@
 +import { mkdir } from 'node:fs/promises';
 +import { setTimeout as delay } from 'node:timers/promises';
 +
@@ -4128,6 +4891,7 @@ index 0000000000..8d0f4a949a
 +
 +import type { WorkerApi } from './api';
 +import { runRoute, WorkerApiError } from './api';
++import { startAgySession } from './agySession';
 +import { StreamChunkCoalescer } from './chunkCoalescer';
 +import { type CliPrewarmer, type CliSession, startCliSession } from './cliSession';
 +import type { WorkerConfig } from './config';
@@ -4170,8 +4934,14 @@ index 0000000000..8d0f4a949a
 +  });
 +  prompt.catch(() => {});
 +  const box = await RunOutbox.create(config.stateDir, claim);
++  const antigravity = claim.request.harness === 'antigravity';
++  const cliName = antigravity ? 'Antigravity' : 'Claude Code';
++  // A Claude Code CLI waiting for the next turn holds memory an agy turn needs.
++  if (antigravity) await deps.prewarmer?.clear();
 +  // A CLI already waiting with this turn's exact system prompt, tools and model.
-+  let session: CliSession | undefined = deps.prewarmer?.take(claim.request);
++  let session: CliSession | undefined = antigravity
++    ? undefined
++    : deps.prewarmer?.take(claim.request);
 +  const results = new Map<string, ClaudeCodeWorkerToolResult>();
 +  const requests = new Set<Promise<void>>();
 +  const delivery = new AbortController();
@@ -4203,6 +4973,7 @@ index 0000000000..8d0f4a949a
 +        ? streamed
 +        : { ...streamed, operationId: claim.operationId };
 +    stepIndex = Math.max(stepIndex, event.stepIndex);
++    session?.observe?.(event);
 +    if (
 +      event.type === 'error' ||
 +      (event.type === 'agent_runtime_end' && event.data?.reason === 'error')
@@ -4210,7 +4981,9 @@ index 0000000000..8d0f4a949a
 +      streamFailed = true;
 +    if (event.type === 'agent_runtime_end' && event.data?.reason === 'interrupted')
 +      streamInterrupted = true;
-+    await box.append(mapToolEvent(event, claim.request.tools, results));
++    await box.append(
++      mapToolEvent(event, claim.request.tools, results, antigravity ? 'antigravity' : undefined),
++    );
 +    eventsPending = true;
 +    kickDelivery?.();
 +  };
@@ -4333,6 +5106,23 @@ index 0000000000..8d0f4a949a
 +        forwardQuestions(bridge);
 +      }
 +    }
++    if (!session && antigravity) {
++      // agy takes the prompt when its ACP session starts, so wait for the images first.
++      const resolved = await prompt;
++      timing.markSpawned();
++      await mkdir(config.agyWorkspaceDir, { mode: 0o700, recursive: true });
++      session = await startAgySession({
++        bridge,
++        config,
++        key: claim.operationId,
++        mcp,
++        prompt: resolved,
++        request: claim.request,
++        spawn: deps.spawn,
++      });
++      attach(session);
++      submitted = true;
++    }
 +    if (!session) {
 +      timing.markSpawned();
 +      session = await startCliSession({
@@ -4347,7 +5137,7 @@ index 0000000000..8d0f4a949a
 +      attach(session);
 +      submitted = (await session.handle.submitPrompt?.(await prompt)) ?? false;
 +    }
-+    if (!submitted || !handle) throw new Error('Claude Code did not accept the prompt');
++    if (!submitted || !handle) throw new Error(`${cliName} did not accept the prompt`);
 +    for await (const event of handle.events) await stream.push(event);
 +    await stream.flush();
 +    const exit = await handle.exit;
@@ -4359,20 +5149,20 @@ index 0000000000..8d0f4a949a
 +        : exit.code === 0 && !streamFailed
 +          ? { status: 'completed' }
 +          : {
-+              error: 'Claude Code execution failed; check login and worker availability',
++              error: `${cliName} execution failed; check login and worker availability`,
 +              status: 'error',
 +            };
 +  } catch (error) {
 +    // Do not replay the prompt after any spawn/stream/disk failure. Log only
 +    // the error message (never stderr, prompt or tool arguments).
 +    console.error(
-+      'Claude Code run stopped before completion:',
++      `${cliName} run stopped before completion:`,
 +      error instanceof Error ? error.message : 'unknown error',
 +    );
 +    lease.stop('interrupted');
 +    if (handle) await handle.exit;
 +    finish = {
-+      error: 'Claude Code execution was interrupted',
++      error: `${cliName} execution was interrupted`,
 +      status: lease.status ?? 'interrupted',
 +    };
 +  } finally {
@@ -4390,7 +5180,7 @@ index 0000000000..8d0f4a949a
 +    await deliveries;
 +  }
 +  // Timings and token counts only, for tuning time to first token and cache reuse.
-+  console.info('Claude Code run timing:', JSON.stringify(timing));
++  console.info(`${cliName} run timing:`, JSON.stringify(timing));
 +  await box.setFinish(finish);
 +  // A failure leaves the journal for recovery; no new model task is attempted.
 +  await box.finish(api, signal);
@@ -4398,7 +5188,7 @@ index 0000000000..8d0f4a949a
 +  // prompt, tools and model, so its CLI can start now instead of after the claim.
 +  // A user who stops a turn usually sends another right away. An error or an
 +  // interruption may mean a broken login or a stopping worker, so those wait.
-+  if (finish.status === 'completed' || finish.status === 'cancelled') {
++  if (!antigravity && (finish.status === 'completed' || finish.status === 'cancelled')) {
 +    await deps.prewarmer?.prepare(claim.request);
 +  }
 +};
@@ -4547,10 +5337,10 @@ index 0000000000..0afbd15c15
 +});
 diff --git a/apps/claude-code-worker/src/service.ts b/apps/claude-code-worker/src/service.ts
 new file mode 100644
-index 0000000000..8cba526546
+index 0000000000..d7247770d6
 --- /dev/null
 +++ b/apps/claude-code-worker/src/service.ts
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,196 @@
 +import { mkdir } from 'node:fs/promises';
 +import { setTimeout as delay } from 'node:timers/promises';
 +
@@ -4561,6 +5351,7 @@ index 0000000000..8cba526546
 +} from '@lobechat/heterogeneous-agents/protocol';
 +import type { ClaudeCodeAuthStatus, ClaudeCodeWorkerCapabilities } from '@lobechat/types';
 +
++import { discoverAgyModels, hasAgy, readAgyAuthStatus, readAgyVersion } from './agyStatus';
 +import type { WorkerApi } from './api';
 +import { discoverClaudeModels, readClaudeAuthStatus } from './claudeStatus';
 +import { CliPrewarmer } from './cliSession';
@@ -4584,9 +5375,34 @@ index 0000000000..8cba526546
 +    cliVersion: config.cliVersion,
 +    protocolVersion: CLAUDE_CODE_WORKER_PROTOCOL,
 +  };
-+  const health: { authStatus: ClaudeCodeAuthStatus; lastHeartbeat: number } = {
++  const health: {
++    agyAuthStatus?: ClaudeCodeAuthStatus;
++    authStatus: ClaudeCodeAuthStatus;
++    lastHeartbeat: number;
++  } = {
 +    authStatus: 'unknown',
 +    lastHeartbeat: 0,
++  };
++  // Images built before agy was added simply never report it.
++  const agyInstalled = await hasAgy(config);
++  const agyVersion = agyInstalled ? await readAgyVersion(config) : undefined;
++  let agyModelsAt = 0;
++  /** agy's own login and models; its model list is re-read hourly and after each sign-in. */
++  const refreshAgy = async () => {
++    if (!agyInstalled) return;
++    const authStatus = await readAgyAuthStatus(config);
++    health.agyAuthStatus = authStatus;
++    const previous = capabilities.antigravity;
++    let models = authStatus === 'logged_in' ? previous?.models : undefined;
++    if (authStatus === 'logged_in' && (!models || Date.now() - agyModelsAt > 3_600_000)) {
++      try {
++        models = await discoverAgyModels(config);
++        agyModelsAt = Date.now();
++      } catch {
++        // Keep the last list; a fresh login without one cannot be claimed for yet.
++      }
++    }
++    capabilities.antigravity = { authStatus, cliVersion: agyVersion, models };
 +  };
 +  // Usage is read beside the heartbeat, never in its way: a slow usage API must
 +  // not make the worker look offline.
@@ -4609,16 +5425,31 @@ index 0000000000..8cba526546
 +  const logins = serveLogins({
 +    api,
 +    config,
-+    onSignedIn: () => {
-+      // Another account may now be signed in: its models, quota and a fresh CLI.
-+      capabilities.models = undefined;
-+      capabilities.quota = undefined;
-+      quotaReadAt = 0;
-+      void prewarmer.clear();
++    onSignedIn: (harness) => {
++      if (harness === 'antigravity') {
++        // Another Google account may now be signed in: read its models again.
++        agyModelsAt = 0;
++        if (capabilities.antigravity) capabilities.antigravity.models = undefined;
++      } else {
++        // Another account may now be signed in: its models, quota and a fresh CLI.
++        capabilities.models = undefined;
++        capabilities.quota = undefined;
++        quotaReadAt = 0;
++        void prewarmer.clear();
++      }
 +      kickHeartbeat.abort();
 +    },
 +    signal,
 +  });
++  const claudeReady = () => health.authStatus === 'logged_in' && !!capabilities.models;
++  const agyReady = () =>
++    health.agyAuthStatus === 'logged_in' && !!capabilities.antigravity?.models?.length;
++  const canServe = () => claudeReady() || agyReady();
++  const servingStatus = (): ClaudeCodeAuthStatus => {
++    if (agyReady()) return 'logged_in';
++    // Without a usable agy the binding reports Claude Code's status, as before.
++    return health.authStatus;
++  };
 +  // Binding health must keep flowing while a long run is consuming /claim.
 +  const heartbeats = (async () => {
 +    while (!signal.aborted) {
@@ -4634,7 +5465,11 @@ index 0000000000..8cba526546
 +          void prewarmer.clear();
 +        }
 +        if (health.authStatus === 'logged_in') refreshQuota();
-+        await api.post('/heartbeat', { authStatus: health.authStatus, capabilities }, signal);
++        await refreshAgy();
++        capabilities.claudeAuthStatus = health.authStatus;
++        // The binding's status gates claims and tool calls: it is signed in when
++        // either CLI can serve a turn. Each CLI's own status is in capabilities.
++        await api.post('/heartbeat', { authStatus: servingStatus(), capabilities }, signal);
 +        health.lastHeartbeat = Date.now();
 +      } catch {
 +        health.lastHeartbeat = 0;
@@ -4659,11 +5494,7 @@ index 0000000000..8cba526546
 +        // Finish every saved operation before taking new work. Recovery has no
 +        // path to spawnAgent, and cannot repeat a previous model/tool execution.
 +        await recoverRuns(config.stateDir, api, signal);
-+        if (
-+          health.authStatus === 'logged_in' &&
-+          capabilities.models &&
-+          Date.now() - health.lastHeartbeat < 30_000
-+        ) {
++        if (canServe() && Date.now() - health.lastHeartbeat < 30_000) {
 +          const requestedAt = Date.now();
 +          const claim = await api.post<ClaudeCodeWorkerClaim | null>(
 +            '/claim',
@@ -4708,10 +5539,10 @@ index 0000000000..8cba526546
 +};
 diff --git a/apps/claude-code-worker/src/testUtils.ts b/apps/claude-code-worker/src/testUtils.ts
 new file mode 100644
-index 0000000000..41166cecf7
+index 0000000000..d73de2bd1e
 --- /dev/null
 +++ b/apps/claude-code-worker/src/testUtils.ts
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,52 @@
 +import path from 'node:path';
 +
 +import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
@@ -4747,6 +5578,8 @@ index 0000000000..41166cecf7
 +});
 +
 +export const testConfig = (root: string): WorkerConfig => ({
++  agyCommand: path.join(root, 'agy'),
++  agyWorkspaceDir: path.join(root, 'workspace', 'antigravity'),
 +  buildRevision: 'test',
 +  cliCommand: path.join(root, 'claude'),
 +  cliVersion: '2.1.301',
@@ -4862,10 +5695,10 @@ index 0000000000..049f606e90
 +});
 diff --git a/apps/claude-code-worker/src/toolBridge.ts b/apps/claude-code-worker/src/toolBridge.ts
 new file mode 100644
-index 0000000000..5f75d3b3b2
+index 0000000000..75ea6103e8
 --- /dev/null
 +++ b/apps/claude-code-worker/src/toolBridge.ts
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,113 @@
 +import { setTimeout as delay } from 'node:timers/promises';
 +
 +import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
@@ -4875,6 +5708,7 @@ index 0000000000..5f75d3b3b2
 +  ClaudeCodeWorkerToolResult,
 +} from '@lobechat/heterogeneous-agents/protocol';
 +
++import { AGY_MCP_SERVER } from './agySession';
 +import type { WorkerApi } from './api';
 +import { runRoute, WorkerApiError } from './api';
 +
@@ -4908,14 +5742,46 @@ index 0000000000..5f75d3b3b2
 +  }
 +};
 +
++/**
++ * agy calls every MCP tool through one generic tool,
++ * `call_mcp_tool { ServerName, ToolName, Arguments }`. A call to LobeHub's own
++ * server is shown as the LobeHub tool it runs, with only its own arguments.
++ */
++const unwrapAgyCall = (
++  calling: Record<string, unknown>,
++  registered: ReadonlyMap<string, ClaudeCodeAssistantTool>,
++) => {
++  if (calling.apiName !== 'call_mcp_tool' || typeof calling.arguments !== 'string') return;
++  let input: { Arguments?: unknown; ServerName?: unknown; ToolName?: unknown };
++  try {
++    input = JSON.parse(calling.arguments);
++  } catch {
++    return;
++  }
++  if (input?.ServerName !== AGY_MCP_SERVER || typeof input.ToolName !== 'string') return;
++  const tool = registered.get(input.ToolName);
++  if (!tool) return;
++  return {
++    ...calling,
++    apiName: tool.apiName,
++    arguments: JSON.stringify(input.Arguments ?? {}),
++    identifier: tool.identifier,
++    type: tool.type,
++  };
++};
++
 +/** Only names registered for this operation may acquire a native LobeHub card. */
 +export const mapToolEvent = (
 +  event: AgentStreamEvent,
 +  tools: readonly ClaudeCodeAssistantTool[],
 +  results: ReadonlyMap<string, ClaudeCodeWorkerToolResult>,
++  harness?: 'antigravity',
 +): AgentStreamEvent => {
-+  const registered = new Map(tools.map((tool) => [`mcp__lobe_cc__${tool.name}`, tool]));
++  const registered = new Map(
++    tools.map((tool) => [harness === 'antigravity' ? tool.name : `mcp__lobe_cc__${tool.name}`, tool]),
++  );
 +  const mapCalling = (calling: Record<string, unknown>) => {
++    if (harness === 'antigravity') return unwrapAgyCall(calling, registered) ?? calling;
 +    const tool = registered.get(calling.apiName as string);
 +    return tool
 +      ? { ...calling, apiName: tool.apiName, identifier: tool.identifier, type: tool.type }
@@ -5409,26 +6275,28 @@ index 0000000000..bcac1e72bf
 +  });
 +});
 diff --git a/apps/server/src/modules/AgentRuntime/resolveModelMediaCapabilities.ts b/apps/server/src/modules/AgentRuntime/resolveModelMediaCapabilities.ts
-index c3d1ab8bda..74fa9ec4cb 100644
+index c3d1ab8bda..a6b4c32bb6 100644
 --- a/apps/server/src/modules/AgentRuntime/resolveModelMediaCapabilities.ts
 +++ b/apps/server/src/modules/AgentRuntime/resolveModelMediaCapabilities.ts
-@@ -1,6 +1,8 @@
+@@ -1,6 +1,9 @@
  import { isRecord } from '@lobechat/utils/object';
  import type { LobeDefaultAiModelListItem, ModelAbilities } from 'model-bank';
  
 +const CLAUDE_CODE_PROVIDER = 'claude-code';
++const ANTIGRAVITY_SERVER_PROVIDER = 'antigravity-server';
 +
  interface ResolveModelMediaCapabilitiesParams {
    builtinModels: LobeDefaultAiModelListItem[];
    model: string;
-@@ -29,6 +31,11 @@ export const resolveModelMediaCapabilities = ({
+@@ -29,6 +32,12 @@ export const resolveModelMediaCapabilities = ({
      };
    }
  
 +  // Claude Code worker models are discovered per account at runtime, so they
 +  // have no bundled card. Every model the official CLI offers accepts images,
 +  // and the client already lists them as vision-capable.
-+  if (provider === CLAUDE_CODE_PROVIDER) return { vision: true };
++  if (provider === CLAUDE_CODE_PROVIDER || provider === ANTIGRAVITY_SERVER_PROVIDER)
++    return { vision: true };
 +
    // Preserve the canonical-model fallback used by aggregation providers.
    return (
@@ -5986,10 +6854,10 @@ index 0000000000..d966f58282
 +});
 diff --git a/apps/server/src/router-hono/claude-code/schema.ts b/apps/server/src/router-hono/claude-code/schema.ts
 new file mode 100644
-index 0000000000..e83cdc63ee
+index 0000000000..0fdb5ed3d5
 --- /dev/null
 +++ b/apps/server/src/router-hono/claude-code/schema.ts
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,152 @@
 +import { z } from 'zod';
 +
 +const id = z.string().min(1).max(256);
@@ -6014,6 +6882,18 @@ index 0000000000..e83cdc63ee
 +          .array(z.object({ id, label: z.string().max(256) }).strict())
 +          .max(100)
 +          .optional(),
++        antigravity: z
++          .object({
++            authStatus: z.enum(['unknown', 'logged_in', 'logged_out', 'expired']),
++            cliVersion: z.string().max(64).optional(),
++            models: z
++              .array(z.object({ id, label: z.string().max(256) }).strict())
++              .max(100)
++              .optional(),
++          })
++          .strict()
++          .optional(),
++        claudeAuthStatus: z.enum(['unknown', 'logged_in', 'logged_out', 'expired']).optional(),
 +        protocolVersion: z.literal(1),
 +        quota: z
 +          .object({
@@ -6116,13 +6996,16 @@ index 0000000000..e83cdc63ee
 +    error: z.string().max(500).optional(),
 +    id: z.string().max(64),
 +    status: z.enum(['awaiting_code', 'failed', 'succeeded']),
-+    // Only the official authorization page may reach the user's browser.
++    // Only an official authorization page may reach the user's browser; the
++    // relay also checks it belongs to the CLI being signed in.
 +    url: z
 +      .string()
 +      .max(4096)
 +      .url()
-+      .refine((value) =>
-+        /^https:\/\/([\w-]+\.)*(claude\.com|claude\.ai|anthropic\.com)\//.test(value),
++      .refine(
++        (value) =>
++          /^https:\/\/([\w-]+\.)*(claude\.com|claude\.ai|anthropic\.com)\//.test(value) ||
++          /^https:\/\/accounts\.google\.com\//.test(value),
 +      )
 +      .optional(),
 +  })
@@ -6173,11 +7056,15 @@ index fe3ff0a275..f44e6ec708 100644
      }),
  });
 diff --git a/apps/server/src/routers/lambda/aiProvider.ts b/apps/server/src/routers/lambda/aiProvider.ts
-index 2ba26fd8a0..0f3de037aa 100644
+index 2ba26fd8a0..920f7922a4 100644
 --- a/apps/server/src/routers/lambda/aiProvider.ts
 +++ b/apps/server/src/routers/lambda/aiProvider.ts
-@@ -8,6 +8,7 @@ import {
- import { RequestTrigger } from '@lobechat/types';
+@@ -5,9 +5,10 @@ import {
+   type HeterogeneousProviderBindingRuntime,
+   resolveHeterogeneousProviderBinding,
+ } from '@lobechat/heterogeneous-agents';
+-import { RequestTrigger } from '@lobechat/types';
++import { ANTIGRAVITY_SERVER_PROVIDER, RequestTrigger } from '@lobechat/types';
  import { TRPCError } from '@trpc/server';
  import { getDefaultModelProviderList } from 'model-bank/modelProviders';
 +import { ModelProvider } from 'model-bank/modelProvider';
@@ -6198,20 +7085,21 @@ index 2ba26fd8a0..0f3de037aa 100644
  import { type AiProviderDetailItem, type AiProviderRuntimeState } from '@/types/aiProvider';
  import {
    CreateAiProviderSchema,
-@@ -209,21 +217,39 @@ export const aiProviderRouter = router({
+@@ -209,21 +217,40 @@ export const aiProviderRouter = router({
      }),
  
    getAiProviderList: aiProviderProcedure.query(async ({ ctx }) => {
 -    return await ctx.aiInfraRepos.getAiProviderList();
-+    const [list, claudeCode, claudeCodeRow] = await Promise.all([
++    const [list, claudeCode, claudeCodeRow, agyRow] = await Promise.all([
 +      ctx.aiInfraRepos.getAiProviderList(),
 +      // A worker problem must not take the provider settings down with it.
 +      getClaudeCodeStatus(ctx.serverDB, ctx.userId, ctx.workspaceId ?? undefined).catch(
 +        () => undefined,
 +      ),
 +      ctx.aiProviderModel.findById(ModelProvider.ClaudeCode).catch(() => undefined),
++      ctx.aiProviderModel.findById(ANTIGRAVITY_SERVER_PROVIDER).catch(() => undefined),
 +    ]);
-+    return withClaudeCodeProviderEntry(list, claudeCode, claudeCodeRow?.config);
++    return withClaudeCodeProviderEntry(list, claudeCode, claudeCodeRow?.config, agyRow?.config);
    }),
  
    getAiProviderRuntimeState: aiProviderProcedure
@@ -6241,11 +7129,20 @@ index 2ba26fd8a0..0f3de037aa 100644
        const providerBindingAgentTypes = resolveProviderBindingAgentTypes(state);
  
        // restricted API keys must not exfiltrate decrypted provider credentials
-@@ -316,7 +342,15 @@ export const aiProviderRouter = router({
+@@ -316,7 +343,24 @@ export const aiProviderRouter = router({
          });
        }
  
 -      return ctx.aiProviderModel.toggleProviderEnabled(input.id, input.enabled);
++      if (input.id === ANTIGRAVITY_SERVER_PROVIDER) {
++        // Not an API provider: its row only keeps this switch, never `enabled`,
++        // so it can never join the ordinary provider and model lists.
++        const row = await ctx.aiProviderModel.findById(input.id);
++        await ctx.aiProviderModel.update(input.id, {
++          config: withClaudeCodeListed(row?.config, input.enabled),
++        });
++        return;
++      }
 +      const result = await ctx.aiProviderModel.toggleProviderEnabled(input.id, input.enabled);
 +      if (input.id === ModelProvider.ClaudeCode) {
 +        // Only this switch decides whether the worker's models are listed.
@@ -6260,10 +7157,11 @@ index 2ba26fd8a0..0f3de037aa 100644
    updateAiProvider: aiProviderProcedure
 diff --git a/apps/server/src/routers/lambda/claudeCode.ts b/apps/server/src/routers/lambda/claudeCode.ts
 new file mode 100644
-index 0000000000..071b5ff3ba
+index 0000000000..c74f6d678f
 --- /dev/null
 +++ b/apps/server/src/routers/lambda/claudeCode.ts
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,104 @@
++import { ANTIGRAVITY_SERVER_PROVIDER } from '@lobechat/types';
 +import { TRPCError } from '@trpc/server';
 +import { ModelProvider } from 'model-bank/modelProvider';
 +import { z } from 'zod';
@@ -6275,6 +7173,7 @@ index 0000000000..071b5ff3ba
 +import { cancelClaudeCodeRun } from '@/server/services/claudeCode/cancel';
 +import {
 +  cancelClaudeCodeLogin,
++  getClaudeCodeLogin,
 +  startClaudeCodeLogin,
 +  submitClaudeCodeLoginCode,
 +} from '@/server/services/claudeCode/login';
@@ -6320,37 +7219,50 @@ index 0000000000..071b5ff3ba
 +      cancelClaudeCodeLogin(await ownWorkerId(ctx), input.id);
 +      return { ok: true };
 +    }),
-+  startLogin: claudeCodeProcedure.mutation(async ({ ctx }) =>
-+    startClaudeCodeLogin(await ownWorkerId(ctx)),
-+  ),
++  startLogin: claudeCodeProcedure
++    .input(z.object({ harness: z.enum(['antigravity', 'claude-code']).optional() }).optional())
++    .mutation(async ({ ctx, input }) =>
++      startClaudeCodeLogin(await ownWorkerId(ctx), input?.harness),
++    ),
 +  submitLoginCode: claudeCodeProcedure
 +    .input(
 +      z.object({
-+        // The callback page shows `<code>#<state>`; nothing else belongs here.
++        // Claude's callback page shows `<code>#<state>`. Google's code (or the
++        // whole callback URL, which agy also takes) has `/`, `?`, `&`, `=`, `%`.
 +        code: z
 +          .string()
 +          .trim()
 +          .min(8)
 +          .max(2048)
-+          .regex(/^[\w#.~-]+$/),
++          .regex(/^[\w#.~/:?&=%+-]+$/),
 +        id: z.string().max(64),
 +      }),
 +    )
 +    .mutation(async ({ ctx, input }) => {
-+      const accepted = submitClaudeCodeLoginCode(await ownWorkerId(ctx), input.id, input.code);
++      const workerId = await ownWorkerId(ctx);
++      const claudeLogin = getClaudeCodeLogin(workerId)?.harness !== 'antigravity';
++      if (claudeLogin && !/^[\w#.~-]+$/.test(input.code))
++        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Paste the code exactly as shown' });
++      const accepted = submitClaudeCodeLoginCode(workerId, input.id, input.code);
 +      if (!accepted)
 +        throw new TRPCError({ code: 'CONFLICT', message: 'This sign-in is no longer waiting' });
 +      return { ok: true };
 +    }),
 +  status: claudeCodeProcedure.query(async ({ ctx }) => {
 +    const workspaceId = ctx.workspaceId ?? undefined;
-+    const [status, row] = await Promise.all([
++    const providers = new AiProviderModel(ctx.serverDB, ctx.userId, workspaceId);
++    const [status, row, agyRow] = await Promise.all([
 +      getClaudeCodeStatus(ctx.serverDB, ctx.userId, workspaceId),
-+      new AiProviderModel(ctx.serverDB, ctx.userId, workspaceId)
-+        .findById(ModelProvider.ClaudeCode)
-+        .catch(() => undefined),
++      providers.findById(ModelProvider.ClaudeCode).catch(() => undefined),
++      providers.findById(ANTIGRAVITY_SERVER_PROVIDER).catch(() => undefined),
 +    ]);
-+    return { ...status, listed: isClaudeCodeListed(row?.config) };
++    return {
++      ...status,
++      ...(status.antigravity && {
++        antigravity: { ...status.antigravity, listed: isClaudeCodeListed(agyRow?.config) },
++      }),
++      listed: isClaudeCodeListed(row?.config),
++    };
 +  }),
 +});
 diff --git a/apps/server/src/routers/lambda/index.ts b/apps/server/src/routers/lambda/index.ts
@@ -6957,10 +7869,18 @@ index 8d4fe4cca5..af36b6aa98 100644
    const { discovery, initialContext, prep } = await traceSendStage('operation_init', () =>
      runOperationInit(
 diff --git a/apps/server/src/services/aiAgent/pipeline/execTurn.ts b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
-index 75a8bddde7..d116a00338 100644
+index 75a8bddde7..344f290fc3 100644
 --- a/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
-@@ -27,6 +27,10 @@ import type { AgentConfigWithId } from '@/server/services/agent';
+@@ -3,6 +3,7 @@ import { getLegacyDisabledBuiltinToolIds } from '@lobechat/builtin-tools';
+ import type { LobeChatDatabase } from '@lobechat/database';
+ import { getLegacyDisabledBuiltinSkillIds } from '@lobechat/mecha/builtinSkillGate';
+ import type { AgentSenderMetadata, ExecAgentResult, UserInterventionConfig } from '@lobechat/types';
++import { resolveWorkerHarness } from '@lobechat/types';
+ import {
+   agentShareFileAccessScope,
+   ordinaryFileAccessScope,
+@@ -27,6 +28,11 @@ import type { AgentConfigWithId } from '@/server/services/agent';
  import type { AgentDocumentsService } from '@/server/services/agentDocuments';
  import type { AgentRuntimeService } from '@/server/services/agentRuntime';
  import { getAbortError, throwIfAborted } from '@/server/services/agentRuntime/abort';
@@ -6968,10 +7888,11 @@ index 75a8bddde7..d116a00338 100644
 +  assertClaudeCodeAvailable,
 +  enqueueClaudeCodeOperation,
 +} from '@/server/services/claudeCode/enqueue';
++import { harnessHasModel, harnessName } from '@/server/services/claudeCode/harness';
  import type { ComposioService } from '@/server/services/composio';
  import { DocumentService } from '@/server/services/document';
  import {
-@@ -371,6 +375,8 @@ export const execAgentTurn = async (
+@@ -371,6 +377,8 @@ export const execAgentTurn = async (
      userId: deps.userId,
    });
  
@@ -6980,25 +7901,34 @@ index 75a8bddde7..d116a00338 100644
    let resumeParentMessage: Awaited<ReturnType<MessageModel['findById']>>;
  
    // `resumeApproval` implies the same "load parent message + skip user
-@@ -610,6 +616,17 @@ export const execAgentTurn = async (
+@@ -610,6 +618,26 @@ export const execAgentTurn = async (
      topicId,
    } = turn;
  
-+  const isOrdinaryClaudeCode =
-+    provider === 'claude-code' && !agentConfig.agencyConfig?.heterogeneousProvider;
++  // An ordinary assistant on a server worker CLI (Claude Code or Antigravity).
++  const workerHarness = agentConfig.agencyConfig?.heterogeneousProvider
++    ? undefined
++    : resolveWorkerHarness(provider);
++  const isOrdinaryClaudeCode = !!workerHarness;
 +  const claudeCodeServerOnly = isOrdinaryClaudeCode && !canUseDevice;
-+  if (isOrdinaryClaudeCode) {
-+    if (shareGate) throw new Error('The server Claude Code account can only be used by its owner');
-+    claudeCodeBinding = await assertClaudeCodeAvailable(deps.db, deps.userId, deps.workspaceId);
-+    if (!claudeCodeBinding.capabilities.models?.some(({ id }) => id === model)) {
-+      throw new Error('This model is not available in your Claude Code worker');
++  if (workerHarness) {
++    const name = harnessName(workerHarness);
++    if (shareGate) throw new Error(`The server ${name} account can only be used by its owner`);
++    claudeCodeBinding = await assertClaudeCodeAvailable(
++      deps.db,
++      deps.userId,
++      deps.workspaceId,
++      workerHarness,
++    );
++    if (!harnessHasModel(claudeCodeBinding.capabilities, workerHarness, model)) {
++      throw new Error(`This model is not available in your ${name} worker`);
 +    }
 +  }
 +
    // Shared context for the extracted execAgent pipeline stages
    // (`pipeline/*`). Built after the turn rows exist so every stage sees the
    // persisted anchors; `agentConfig` stays the same mutable object so stage
-@@ -806,7 +823,7 @@ export const execAgentTurn = async (
+@@ -806,7 +834,7 @@ export const execAgentTurn = async (
      approvalOwnerAssistantId,
      approvedToolEntries,
      attachedFileIds,
@@ -7007,7 +7937,7 @@ index 75a8bddde7..d116a00338 100644
      disableSelfFeedbackIntentTool: params.disableSelfFeedbackIntentTool,
      disableTools: params.disableTools,
      ephemeralUserMessage,
-@@ -819,15 +836,15 @@ export const execAgentTurn = async (
+@@ -819,15 +847,15 @@ export const execAgentTurn = async (
      functionTools,
      globalMemoryEnabled,
      hasMentionedAgents,
@@ -7027,7 +7957,7 @@ index 75a8bddde7..d116a00338 100644
      resumeApproval,
      resumeApprovalPlugin,
      resumeApprovals,
-@@ -837,7 +854,7 @@ export const execAgentTurn = async (
+@@ -837,7 +865,7 @@ export const execAgentTurn = async (
      runAttachments,
      selectedSkillIds,
      selectedToolIds,
@@ -7036,7 +7966,7 @@ index 75a8bddde7..d116a00338 100644
      viewedGoal: appContext?.viewedGoal,
    });
  
-@@ -928,7 +945,7 @@ export const execAgentTurn = async (
+@@ -928,7 +956,7 @@ export const execAgentTurn = async (
  
    // 19. Create the operation via AgentRuntimeService, persist the reconnect
    // marker, and mint the gateway token (see `pipeline/startOperation`).
@@ -7045,7 +7975,7 @@ index 75a8bddde7..d116a00338 100644
      startOperation(
        {
          agentRuntimeService: deps.agentRuntimeService,
-@@ -950,7 +967,7 @@ export const execAgentTurn = async (
+@@ -950,7 +978,7 @@ export const execAgentTurn = async (
          approvalSourceOperationId,
          approvalSourceToolMessageIds,
          autoSkillIds,
@@ -7054,7 +7984,7 @@ index 75a8bddde7..d116a00338 100644
          onOperationCreated,
          markTopicRunning: params.markTopicRunning,
          // From here the run's completion releases the slot and settles the
-@@ -998,5 +1015,33 @@ export const execAgentTurn = async (
+@@ -998,5 +1026,33 @@ export const execAgentTurn = async (
        },
      ),
    );
@@ -7090,10 +8020,23 @@ index 75a8bddde7..d116a00338 100644
 +  return result;
  };
 diff --git a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
-index 3c712569e9..32e118dbb3 100644
+index 3c712569e9..471885e924 100644
 --- a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
-@@ -654,14 +654,21 @@ export const prepareOperation = async (
+@@ -18,7 +18,11 @@ import type {
+   LobeAgentAgencyConfig,
+   WorkspaceInitResult,
+ } from '@lobechat/types';
+-import { getWorkingDirEffectivePath, RequestTrigger } from '@lobechat/types';
++import {
++  getWorkingDirEffectivePath,
++  RequestTrigger,
++  resolveWorkerHarness,
++} from '@lobechat/types';
+ import debug from 'debug';
+ 
+ import type { AgentModel } from '@/database/models/agent';
+@@ -654,14 +658,21 @@ export const prepareOperation = async (
    // gates. manifestMap is intentionally broader for discovery and must not
    // by itself authorize a tool in chat/custom mode or without function calls.
    const historicalActivatedToolIds = extractActivatedToolIdsFromMessages(allMessages) ?? [];
@@ -7101,7 +8044,7 @@ index 3c712569e9..32e118dbb3 100644
 +  // discoverable pool through the ordinary explicit-activation gates first;
 +  // a manifest alone never grants execution permission.
 +  const activationCandidates =
-+    provider === 'claude-code'
++    resolveWorkerHarness(provider)
 +      ? [...new Set([...historicalActivatedToolIds, ...Object.keys(discovery.toolManifestMap)])]
 +      : historicalActivatedToolIds;
    const activatableToolIds =
@@ -7191,10 +8134,15 @@ index 0000000000..4571eaf378
 +  });
 +});
 diff --git a/apps/server/src/services/aiAgent/pipeline/turnSetup.ts b/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
-index dc8328470a..f689b9faef 100644
+index dc8328470a..22e59b1b9a 100644
 --- a/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
-@@ -27,6 +27,7 @@ import { resolveModelExtendParamsForUser } from '@/server/modules/AgentRuntime/a
+@@ -1,3 +1,4 @@
++import { resolveWorkerHarness } from '@lobechat/types';
+ import { isHeterogeneousAgentModelId, LOADING_FLAT } from '@lobechat/const';
+ import type { LobeChatDatabase } from '@lobechat/database';
+ import type { HeterogeneousAgentType } from '@lobechat/heterogeneous-agents';
+@@ -27,6 +28,7 @@ import { resolveModelExtendParamsForUser } from '@/server/modules/AgentRuntime/a
  import type { AgentConfigWithId } from '@/server/services/agent';
  import { enqueueAgentSignalSourceEvent } from '@/server/services/agentSignal';
  import { shouldSuppressSignal } from '@/server/services/agentSignal/suppressSignal';
@@ -7202,22 +8150,22 @@ index dc8328470a..f689b9faef 100644
  import { getScopedOnlineDevices } from '@/server/services/deviceGateway/scopedDevices';
  import { toTitleText } from '@/utils/markdownToTxt';
  
-@@ -114,7 +115,8 @@ export const resolveNewTopicSnapshot = async (
+@@ -114,7 +116,8 @@ export const resolveNewTopicSnapshot = async (
    const provider = overrides?.provider ?? agentConfig.provider!;
    const heterogeneousProvider = agentConfig.agencyConfig?.heterogeneousProvider;
    const heteroType =
 -    heterogeneousProvider?.type ?? (isHeterogeneousAgentModelId(model) ? model : undefined);
 +    heterogeneousProvider?.type ??
-+    (provider !== 'claude-code' && isHeterogeneousAgentModelId(model) ? model : undefined);
++    (!resolveWorkerHarness(provider) && isHeterogeneousAgentModelId(model) ? model : undefined);
    const heteroModel = heterogeneousProvider
      ? resolveHeterogeneousProviderTopicModel(heterogeneousProvider)
      : undefined;
-@@ -364,12 +366,16 @@ export const setupTurn = async (
+@@ -364,12 +367,16 @@ export const setupTurn = async (
    const nativeProviderOverride = heterogeneousProvider
      ? heterogeneousModelOverride?.provider
      : providerOverride;
 +  const isServerWorker = () =>
-+    !heterogeneousProvider && (nativeProviderOverride || provider) === 'claude-code';
++    !heterogeneousProvider && !!resolveWorkerHarness(nativeProviderOverride || provider);
    let topicEditingGroupId: string | undefined;
  
    // Share visitors run a local CLI Agent only on the granted device. Checked
@@ -7225,11 +8173,11 @@ index dc8328470a..f689b9faef 100644
    // once a reused topic's pinned model and device are applied.
    const assertShareHetero = async (runModel: string) => {
 +    // A `claude-code` provider model is the server worker, not a heterogeneous agent.
-+    if (!heterogeneousProvider?.type && provider === 'claude-code') return;
++    if (!heterogeneousProvider?.type && resolveWorkerHarness(provider)) return;
      const shareDeviceId = await assertShareHeteroAllowed({
        agencyConfig: agentConfig.agencyConfig,
        db: deps.db,
-@@ -397,6 +403,7 @@ export const setupTurn = async (
+@@ -397,6 +404,7 @@ export const setupTurn = async (
    };
    /** Pin the run to the device a project directory lives on — only it can honour the run. */
    const routeToProjectDirectory = async (directory: { deviceId: string | null }) => {
@@ -7237,7 +8185,7 @@ index dc8328470a..f689b9faef 100644
      if (
        agentConfig.agencyConfig?.executionTargetSelectionPolicy === 'fixed' &&
        agentConfig.agencyConfig.boundDeviceId !== directory.deviceId
-@@ -573,19 +580,6 @@ export const setupTurn = async (
+@@ -573,19 +581,6 @@ export const setupTurn = async (
          taskId: operationTaskId,
          topicProjectId: existingTopic?.projectId ?? null,
        });
@@ -7257,7 +8205,7 @@ index dc8328470a..f689b9faef 100644
        // Fail-closed guard: a non-share run must never operate on a share-visitor
        // topic. `findById` is ownership-scoped but deliberately does NOT exclude
        // visitor topics (see its JSDoc) — they carry the CREATOR's own userId for
-@@ -614,6 +608,17 @@ export const setupTurn = async (
+@@ -614,6 +609,17 @@ export const setupTurn = async (
            topicId,
          );
        }
@@ -7275,7 +8223,7 @@ index dc8328470a..f689b9faef 100644
        // Effort and speed pins live in metadata and are independent of the model
        // pin (a runtime without a model selector can still pin them). They belong
        // to the topic's own agent for the same reason as the model pin.
-@@ -654,6 +659,7 @@ export const setupTurn = async (
+@@ -654,6 +660,7 @@ export const setupTurn = async (
        // A project-directory topic already routed to its directory's device above.
        if (
          !requestedDeviceId &&
@@ -7283,7 +8231,7 @@ index dc8328470a..f689b9faef 100644
          !existingTopic?.projectWorkingDirectoryId &&
          topicPinnedDeviceId &&
          !isFixedExecutionTargetSelection &&
-@@ -720,6 +726,16 @@ export const setupTurn = async (
+@@ -720,6 +727,16 @@ export const setupTurn = async (
    // chat) and stops the device list from leaking into the LLM context.
    const { canUseDevice, reason: deviceAccessReason } = resolveDeviceAccessPolicy({
      botContext,
@@ -7300,13 +8248,13 @@ index dc8328470a..f689b9faef 100644
      shareVisitor: shareGate ? { canUseDevice: shareGate.canUseDevice } : undefined,
    });
    log(
-@@ -733,7 +749,8 @@ export const setupTurn = async (
+@@ -733,7 +750,8 @@ export const setupTurn = async (
    // the UI), fall back to the legacy `model` field for backwards compatibility
    // (shared with the inbox write guard via `isHeterogeneousAgentModelId`).
    const heteroProviderType = agentConfig.agencyConfig?.heterogeneousProvider?.type;
 -  const isHeteroAgent = !!heteroProviderType || isHeterogeneousAgentModelId(model);
 +  const isHeteroAgent =
-+    !!heteroProviderType || (provider !== 'claude-code' && isHeterogeneousAgentModelId(model));
++    !!heteroProviderType || (!resolveWorkerHarness(provider) && isHeterogeneousAgentModelId(model));
    const heteroType = (heteroProviderType ?? model) as HeterogeneousAgentType;
  
    // ── Shared turn setup (runs for BOTH hetero and normal agents) ──────────
@@ -9193,24 +10141,28 @@ index 0000000000..d371389039
 +});
 diff --git a/apps/server/src/services/claudeCode/buildContext.ts b/apps/server/src/services/claudeCode/buildContext.ts
 new file mode 100644
-index 0000000000..3e65806508
+index 0000000000..aed604a727
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/buildContext.ts
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,21 @@
 +import type { AgentState, ContextBuilder } from '@lobechat/agent-runtime';
++import { resolveWorkerHarness, workerHarnessProvider } from '@lobechat/types';
 +
 +/** Prepare the full ordinary-assistant context once for one independent CLI run. */
 +export const buildClaudeCodeContext = async (builder: ContextBuilder, state: AgentState) => {
++  const provider = workerHarnessProvider(
++    resolveWorkerHarness(state.modelRuntimeConfig?.provider) ?? 'claude-code',
++  );
 +  return builder.build({
 +    model: state.modelRuntimeConfig!.model,
 +    payload: {
 +      isFirstMessage: true,
 +      messages: state.messages,
 +      model: state.modelRuntimeConfig!.model,
-+      provider: 'claude-code',
++      provider,
 +      tools: [],
 +    },
-+    provider: 'claude-code',
++    provider,
 +    state,
 +  });
 +};
@@ -9322,12 +10274,13 @@ index 0000000000..618ada656d
 +  (selection.agencyConfig?.executionTarget === 'device' && !!selection.agencyConfig.boundDeviceId);
 diff --git a/apps/server/src/services/claudeCode/enqueue.ts b/apps/server/src/services/claudeCode/enqueue.ts
 new file mode 100644
-index 0000000000..66541613c6
+index 0000000000..b15220180e
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/enqueue.ts
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,170 @@
 +import type { AgentState } from '@lobechat/agent-runtime';
-+import type { AgentRunInitRequest } from '@lobechat/types';
++import type { AgentRunInitRequest, WorkerHarness } from '@lobechat/types';
++import { resolveWorkerHarness } from '@lobechat/types';
 +import { and, eq, isNull } from 'drizzle-orm';
 +
 +import { ClaudeCodeModel, ClaudeCodeStateError } from '@/database/models/claudeCode';
@@ -9336,6 +10289,7 @@ index 0000000000..66541613c6
 +import type { AgentRuntimeService } from '@/server/services/agentRuntime';
 +import type { InternalExecAgentParams } from '@/server/services/aiAgent/types';
 +
++import { harnessAuthStatus, harnessHasModel, harnessName } from './harness';
 +import { notifyClaudeCodeRunsChanged } from './runSignal';
 +import { isClaudeCodeServerEnabled } from './status';
 +
@@ -9409,13 +10363,18 @@ index 0000000000..66541613c6
 +  db: LobeChatDatabase,
 +  userId: string,
 +  workspaceId?: string,
++  harness: WorkerHarness = 'claude-code',
 +) => {
 +  if (!isClaudeCodeServerEnabled()) throw new Error('Claude Code server backend is disabled');
 +  const binding = await new ClaudeCodeModel(db, userId, workspaceId).getBinding();
 +  if (!binding?.enabled)
 +    throw new Error('No enabled Claude Code worker is assigned to this account');
-+  if (binding.authStatus !== 'logged_in') {
-+    throw new Error('Sign in using claude auth login in your assigned server environment');
++  if (harnessAuthStatus(binding, harness) !== 'logged_in') {
++    throw new Error(
++      harness === 'antigravity'
++        ? 'Sign in to Antigravity in Settings → AI providers → Antigravity (server)'
++        : 'Sign in using claude auth login in your assigned server environment',
++    );
 +  }
 +  if (!binding.lastSeenAt || Date.now() - binding.lastSeenAt.getTime() > 60_000) {
 +    throw new Error('Your Claude Code server worker is unavailable');
@@ -9454,16 +10413,16 @@ index 0000000000..66541613c6
 +  ) {
 +    throw new Error('Claude Code operation does not belong to this account');
 +  }
-+  if (state.modelRuntimeConfig?.provider !== 'claude-code')
-+    throw new Error('Invalid Claude Code operation provider');
++  const harness = resolveWorkerHarness(state.modelRuntimeConfig?.provider);
++  if (!harness) throw new Error('Invalid Claude Code operation provider');
 +  await assertNoActiveClaudeCodeAncestor(
 +    db,
 +    { operationId, userId, workspaceId },
 +    state.origin.lineage?.parentOperationId,
 +  );
-+  const binding = await assertClaudeCodeAvailable(db, userId, workspaceId);
-+  if (!binding.capabilities.models?.some(({ id }) => id === state.modelRuntimeConfig!.model)) {
-+    throw new Error('This model is not available in your Claude Code worker');
++  const binding = await assertClaudeCodeAvailable(db, userId, workspaceId, harness);
++  if (!harnessHasModel(binding.capabilities, harness, state.modelRuntimeConfig!.model)) {
++    throw new Error(`This model is not available in your ${harnessName(harness)} worker`);
 +  }
 +  const queued = await new ClaudeCodeModel(db, userId, workspaceId).enqueueRun({
 +    operationId,
@@ -9649,6 +10608,52 @@ index 0000000000..cca21a16b5
 +  await settleClaudeCodeRun(scope);
 +  return { status: finished.status };
 +};
+diff --git a/apps/server/src/services/claudeCode/harness.ts b/apps/server/src/services/claudeCode/harness.ts
+new file mode 100644
+index 0000000000..e28b9dc2e6
+--- /dev/null
++++ b/apps/server/src/services/claudeCode/harness.ts
+@@ -0,0 +1,40 @@
++import {
++  type ClaudeCodeAuthStatus,
++  type ClaudeCodeWorkerCapabilities,
++  resolveWorkerHarness,
++  type WorkerHarness,
++} from '@lobechat/types';
++
++/**
++ * The worker serves two CLIs. The binding's `authStatus` says whether it can
++ * serve any turn (claims, tool calls); each CLI's own login is in
++ * `capabilities.claudeAuthStatus` and `capabilities.antigravity`.
++ */
++export const harnessOf = (provider?: string | null): WorkerHarness => {
++  const harness = resolveWorkerHarness(provider);
++  if (!harness) throw new Error('Not a server worker provider');
++  return harness;
++};
++
++export const harnessName = (harness: WorkerHarness) =>
++  harness === 'antigravity' ? 'Antigravity' : 'Claude Code';
++
++export const harnessAuthStatus = (
++  binding: { authStatus: ClaudeCodeAuthStatus; capabilities?: ClaudeCodeWorkerCapabilities },
++  harness: WorkerHarness,
++): ClaudeCodeAuthStatus =>
++  harness === 'antigravity'
++    ? (binding.capabilities?.antigravity?.authStatus ?? 'unknown')
++    : (binding.capabilities?.claudeAuthStatus ?? binding.authStatus);
++
++export const harnessModels = (
++  capabilities: ClaudeCodeWorkerCapabilities | undefined,
++  harness: WorkerHarness,
++): Array<{ id: string; label: string }> =>
++  (harness === 'antigravity' ? capabilities?.antigravity?.models : capabilities?.models) ?? [];
++
++export const harnessHasModel = (
++  capabilities: ClaudeCodeWorkerCapabilities | undefined,
++  harness: WorkerHarness,
++  model: string,
++) => harnessModels(capabilities, harness).some(({ id }) => id === model);
 diff --git a/apps/server/src/services/claudeCode/interventionBridge.test.ts b/apps/server/src/services/claudeCode/interventionBridge.test.ts
 new file mode 100644
 index 0000000000..7c1d0a2c77
@@ -10119,10 +11124,10 @@ index 0000000000..99aad0be84
 +};
 diff --git a/apps/server/src/services/claudeCode/login.test.ts b/apps/server/src/services/claudeCode/login.test.ts
 new file mode 100644
-index 0000000000..5dd80bd6af
+index 0000000000..04593cc82c
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/login.test.ts
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,93 @@
 +// @vitest-environment node
 +import { afterEach, describe, expect, it, vi } from 'vitest';
 +
@@ -10185,15 +11190,46 @@ index 0000000000..5dd80bd6af
 +    expect(getClaudeCodeLogin('worker-1')).toBeUndefined();
 +  });
 +});
++
++describe('Antigravity sign-in relay', () => {
++  const GOOGLE = 'https://accounts.google.com/o/oauth2/auth?client_id=c&state=s';
++
++  it('tells the worker which CLI to sign in and accepts only Google’s page for agy', async () => {
++    const { harness, id } = startClaudeCodeLogin('worker-1', 'antigravity');
++    expect(harness).toBe('antigravity');
++    expect(await waitClaudeCodeLoginTask('worker-1', {}, 0)).toEqual({ harness, id });
++    // A link to another vendor's page is not shown for agy.
++    expect(reportClaudeCodeLogin('worker-1', { id, status: 'awaiting_code', url: URL })).toBe(
++      false,
++    );
++    expect(reportClaudeCodeLogin('worker-1', { id, status: 'awaiting_code', url: GOOGLE })).toBe(
++      true,
++    );
++    expect(submitClaudeCodeLoginCode('worker-1', id, '4/0Abc-def')).toBe(true);
++    expect(await waitClaudeCodeLoginTask('worker-1', { id }, 0)).toEqual({
++      code: '4/0Abc-def',
++      harness,
++      id,
++    });
++  });
++
++  it('keeps Claude Code sign-ins on Anthropic’s pages', () => {
++    const { id } = startClaudeCodeLogin('worker-1');
++    expect(reportClaudeCodeLogin('worker-1', { id, status: 'awaiting_code', url: GOOGLE })).toBe(
++      false,
++    );
++    expect(getClaudeCodeLogin('worker-1')).not.toHaveProperty('harness');
++  });
++});
 diff --git a/apps/server/src/services/claudeCode/login.ts b/apps/server/src/services/claudeCode/login.ts
 new file mode 100644
-index 0000000000..8c35b3942e
+index 0000000000..a001588f11
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/login.ts
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,180 @@
 +import { randomUUID } from 'node:crypto';
 +
-+import type { ClaudeCodeLoginState } from '@lobechat/types';
++import type { ClaudeCodeLoginState, WorkerHarness } from '@lobechat/types';
 +
 +/**
 + * Signing a worker in to Claude from the settings page, without a shell on
@@ -10243,11 +11279,16 @@ index 0000000000..8c35b3942e
 +};
 +
 +/** Start (or restart) a login. The worker picks it up within a second. */
-+export const startClaudeCodeLogin = (workerId: string): ClaudeCodeLoginState => {
++export const startClaudeCodeLogin = (
++  workerId: string,
++  harness: WorkerHarness = 'claude-code',
++): ClaudeCodeLoginState => {
++  // One sign-in per worker at a time: starting one for either CLI replaces the other.
 +  const session: LoginSession = {
 +    expiresAt: Date.now() + CLAUDE_CODE_LOGIN_TTL_MS,
 +    id: randomUUID(),
 +    status: 'requested',
++    ...(harness === 'antigravity' && { harness }),
 +  };
 +  store().sessions.set(workerId, session);
 +  wake(workerId);
@@ -10270,6 +11311,20 @@ index 0000000000..8c35b3942e
 +  wake(workerId);
 +};
 +
++/** Each CLI's sign-in link must lead to its own vendor's authorization page. */
++const authorizationPageFits = (url: string, harness: WorkerHarness) => {
++  let host: string;
++  try {
++    const parsed = new URL(url);
++    if (parsed.protocol !== 'https:') return false;
++    host = parsed.hostname;
++  } catch {
++    return false;
++  }
++  if (harness === 'antigravity') return host === 'accounts.google.com';
++  return /(^|\.)(claude\.com|claude\.ai|anthropic\.com)$/.test(host);
++};
++
 +/** The worker's report on the CLI it runs for login `id`. Stale reports are ignored. */
 +export const reportClaudeCodeLogin = (
 +  workerId: string,
@@ -10284,6 +11339,7 @@ index 0000000000..8c35b3942e
 +  if (!session || session.id !== report.id) return false;
 +  if (report.status === 'awaiting_code') {
 +    if (session.status !== 'requested' || !report.url) return false;
++    if (!authorizationPageFits(report.url, session.harness ?? 'claude-code')) return false;
 +    session.url = report.url;
 +  } else {
 +    // The code has been used (or the CLI is gone): never hand it out again.
@@ -10298,17 +11354,18 @@ index 0000000000..8c35b3942e
 +/** What the worker must act on: a login to start, a code to deliver, or nothing. */
 +export interface ClaudeCodeLoginTask {
 +  code?: string;
++  /** Absent means Claude Code, which older workers assume. */
++  harness?: WorkerHarness;
 +  id: string;
 +}
 +
 +const taskFor = (workerId: string): ClaudeCodeLoginTask | null => {
 +  const session = current(workerId);
 +  if (!session) return null;
-+  if (session.status === 'requested') return { id: session.id };
-+  if (session.status === 'submitting' && session.code)
-+    return { code: session.code, id: session.id };
-+  // Still waiting for the user (or finished): the worker keeps its CLI as is.
-+  return { id: session.id };
++  const base = { id: session.id, ...(session.harness && { harness: session.harness }) };
++  if (session.status === 'submitting' && session.code) return { ...base, code: session.code };
++  // Requested, still waiting for the user, or finished: the worker keeps its CLI as is.
++  return base;
 +};
 +
 +/**
@@ -10468,12 +11525,13 @@ index 0000000000..33e814a6f5
 +};
 diff --git a/apps/server/src/services/claudeCode/prepareClaim.ts b/apps/server/src/services/claudeCode/prepareClaim.ts
 new file mode 100644
-index 0000000000..ab38e923b1
+index 0000000000..c0572db046
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/prepareClaim.ts
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,294 @@
 +import type { AgentState } from '@lobechat/agent-runtime';
 +import type { AgentRunInitRequest } from '@lobechat/types';
++import { resolveWorkerHarness, workerHarnessProvider } from '@lobechat/types';
 +import { isDeviceOnlyMcpEndpoint } from '@lobechat/utils/mcpEndpoint';
 +
 +import { AiModelModel } from '@/database/models/aiModel';
@@ -10496,6 +11554,7 @@ index 0000000000..ab38e923b1
 +import { buildClaudeCodeContext } from './buildContext';
 +import { CLAUDE_CODE_DEVICE_TOOLS } from './deviceTools';
 +import { assertClaudeCodeAvailable, type ClaudeCodeTurnOverrides } from './enqueue';
++import { harnessHasModel, harnessOf } from './harness';
 +import { loadClaudeCodeClaimHistory } from './loadClaimHistory';
 +import { prepareClaudeCodeContext } from './prepareContext';
 +import { CLAUDE_CODE_EFFORT_LEVELS } from './runtimeState';
@@ -10530,16 +11589,17 @@ index 0000000000..ab38e923b1
 +    (origin.threadId ?? null) !== run.threadId ||
 +    !state.world?.agent?.id ||
 +    !initRequest ||
-+    state.modelRuntimeConfig?.provider !== 'claude-code' ||
++    !resolveWorkerHarness(state.modelRuntimeConfig?.provider) ||
 +    (initRequest.requestedTopicId && initRequest.requestedTopicId !== run.topicId)
 +  ) {
 +    throw new Error('Invalid queued Claude Code operation');
 +  }
 +  const agentId = state.world.agent.id;
-+  const binding = await assertClaudeCodeAvailable(db, userId, workspaceId);
++  const harness = harnessOf(state.modelRuntimeConfig!.provider);
++  const binding = await assertClaudeCodeAvailable(db, userId, workspaceId, harness);
 +  if (
 +    binding.workerId !== run.workerId ||
-+    !binding.capabilities.models?.some(({ id }) => id === state.modelRuntimeConfig!.model)
++    !harnessHasModel(binding.capabilities, harness, state.modelRuntimeConfig!.model)
 +  ) {
 +    throw new Error('Queued model is no longer available in the assigned worker');
 +  }
@@ -10576,8 +11636,8 @@ index 0000000000..ab38e923b1
 +      appContext: { ...origin, isSubAgent: origin.lineage?.isSubAgent },
 +      identifier: agentId,
 +      // The model selected for this queued turn stays explicit; never switch billing backends.
-+      modelOverride: state.modelRuntimeConfig.model,
-+      providerOverride: 'claude-code',
++      modelOverride: state.modelRuntimeConfig!.model,
++      providerOverride: workerHarnessProvider(harness),
 +      throwIfExecutionAborted: async () => {},
 +    },
 +  );
@@ -10727,7 +11787,7 @@ index 0000000000..ab38e923b1
 +  const { reasoningEffort } =
 +    (await new AiModelModel(db, userId, workspaceId).getModelReasoningConfig(
 +      freshState.modelRuntimeConfig!.model,
-+      'claude-code',
++      workerHarnessProvider(harness),
 +    )) ?? {};
 +  const effort = CLAUDE_CODE_EFFORT_LEVELS.find((level) => level === reasoningEffort);
 +  const prepared = prepareClaudeCodeContext({
@@ -10748,7 +11808,7 @@ index 0000000000..ab38e923b1
 +      );
 +    },
 +  });
-+  await assertClaudeCodeAvailable(db, userId, workspaceId);
++  await assertClaudeCodeAvailable(db, userId, workspaceId, harness);
 +  await verifyAccess();
 +  signal?.throwIfAborted();
 +  const refreshed = await new ClaudeCodeModel(db, userId, workspaceId).replaceClaimedRequest(
@@ -11045,10 +12105,10 @@ index 0000000000..03e89ab59d
 +});
 diff --git a/apps/server/src/services/claudeCode/prepareContext.ts b/apps/server/src/services/claudeCode/prepareContext.ts
 new file mode 100644
-index 0000000000..fd6581aec8
+index 0000000000..866a67d982
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/prepareContext.ts
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,186 @@
 +import type { AgentState, ContextBuildOutput } from '@lobechat/agent-runtime';
 +import { ToolNameResolver } from '@lobechat/context-engine';
 +import type {
@@ -11057,6 +12117,7 @@ index 0000000000..fd6581aec8
 +  ClaudeCodeAssistantTool,
 +} from '@lobechat/heterogeneous-agents/protocol';
 +import { CLAUDE_CODE_WORKER_PROTOCOL } from '@lobechat/heterogeneous-agents/protocol';
++import { resolveWorkerHarness } from '@lobechat/types';
 +
 +import { resolveClaudeCodeTools } from './resolveTools';
 +
@@ -11139,7 +12200,8 @@ index 0000000000..fd6581aec8
 +}): { request: ClaudeCodeAssistantRequest; unavailableTools: string[] } => {
 +  const origin = state.origin;
 +  if (!origin?.userId || !origin.topicId) throw new Error('Claude Code requires an owned topic');
-+  if (state.modelRuntimeConfig?.provider !== 'claude-code') {
++  const harness = resolveWorkerHarness(state.modelRuntimeConfig?.provider);
++  if (!harness) {
 +    throw new Error('Claude Code context cannot be used for an API model');
 +  }
 +
@@ -11222,6 +12284,8 @@ index 0000000000..fd6581aec8
 +  return {
 +    request: {
 +      ...(effort ? { effort } : {}),
++      // Claude Code requests stay exactly as before, so waiting CLIs still match.
++      ...(harness === 'antigravity' ? { harness } : {}),
 +      model: state.modelRuntimeConfig?.model ?? 'default',
 +      prompt,
 +      protocol: CLAUDE_CODE_WORKER_PROTOCOL,
@@ -11525,10 +12589,10 @@ index 0000000000..bf21a99c48
 +  });
 diff --git a/apps/server/src/services/claudeCode/runtimeState.test.ts b/apps/server/src/services/claudeCode/runtimeState.test.ts
 new file mode 100644
-index 0000000000..3ac614c5db
+index 0000000000..f83d406370
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/runtimeState.test.ts
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,129 @@
 +import { describe, expect, it } from 'vitest';
 +
 +import type { AiProviderRuntimeState } from '@/types/aiProvider';
@@ -11616,15 +12680,60 @@ index 0000000000..3ac614c5db
 +    ).toEqual(['openai', 'my-proxy']);
 +  });
 +});
++
++describe('Antigravity (server) in the provider settings', () => {
++  const agyStatus = {
++    ...status,
++    antigravity: {
++      authStatus: 'logged_in' as const,
++      available: true,
++      models: [{ displayName: 'Gemini 4 Neon (High)', id: 'gemini-4-neon-high' }],
++    },
++  };
++  const list = [
++    { enabled: true, id: 'openai', source: 'builtin' as const },
++    // The row that keeps the switch is custom-sourced; it must not show as a provider.
++    { enabled: null, id: 'antigravity-server', sort: 5, source: 'custom' as const },
++  ] as any[];
++
++  it('lists it beside Claude Code once the worker reports agy, following its own switch', () => {
++    const result = withClaudeCodeProviderEntry(list, agyStatus, undefined, undefined);
++    expect(result.map(({ id }) => id)).toEqual(['openai', 'claude-code', 'antigravity-server']);
++    expect(result.at(-1)).toMatchObject({
++      enabled: true,
++      name: 'Antigravity (server)',
++      sort: 5,
++      source: 'builtin',
++    });
++    const off = withClaudeCodeListed(undefined, false);
++    expect(withClaudeCodeProviderEntry(list, agyStatus, undefined, off).at(-1)?.enabled).toBe(
++      false,
++    );
++    // A worker image without agy shows no entry.
++    expect(withClaudeCodeProviderEntry(list, status, undefined).map(({ id }) => id)).toEqual([
++      'openai',
++      'claude-code',
++    ]);
++  });
++
++  it('never serves its models with the ordinary list the service pickers read', () => {
++    const result = withClaudeCodeModels(state, agyStatus);
++    expect(result.enabledAiModels.map(({ providerId }) => providerId)).toEqual(['claude-code']);
++    expect(result.enabledAiProviders.map(({ id }) => id)).not.toContain('antigravity-server');
++  });
++});
 diff --git a/apps/server/src/services/claudeCode/runtimeState.ts b/apps/server/src/services/claudeCode/runtimeState.ts
 new file mode 100644
-index 0000000000..34ec026acf
+index 0000000000..4468e53f09
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/runtimeState.ts
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,127 @@
 +import { ModelProvider } from 'model-bank/modelProvider';
 +import { getDefaultModelProviderList } from 'model-bank/modelProviders';
-+import { claudeCodeProvider } from 'model-bank/modelProviders/claude-code';
++import {
++  antigravityServerProvider,
++  claudeCodeProvider,
++} from 'model-bank/modelProviders/claude-code';
 +
 +import type {
 +  AiProviderConfig,
@@ -11668,11 +12777,18 @@ index 0000000000..34ec026acf
 +  list: AiProviderListItem[],
 +  status: ClaudeCodeStatus | undefined,
 +  config: unknown,
++  agyConfig?: unknown,
 +): AiProviderListItem[] => {
 +  const offered = new Set(getDefaultModelProviderList().map(({ id }) => id));
-+  const kept = list.filter((item) => item.source !== 'builtin' || offered.has(item.id));
++  // The Antigravity switch is stored in a row of its own, which is not an API provider.
++  const kept = list.filter(
++    (item) =>
++      item.id !== antigravityServerProvider.id &&
++      (item.source !== 'builtin' || offered.has(item.id)),
++  );
 +  if (!status?.enabled) return kept;
 +  const row = list.find((item) => item.id === ModelProvider.ClaudeCode);
++  const agyRow = list.find((item) => item.id === antigravityServerProvider.id);
 +  return [
 +    ...kept,
 +    {
@@ -11683,10 +12799,28 @@ index 0000000000..34ec026acf
 +      sort: row?.sort,
 +      source: 'builtin',
 +    },
++    // Only once the worker image ships `agy`. Its models are never served with the
++    // ordinary model list (see withClaudeCodeModels): only chat surfaces add them.
++    ...(status.antigravity
++      ? [
++          {
++            description: antigravityServerProvider.description,
++            enabled: isClaudeCodeListed(agyConfig),
++            id: antigravityServerProvider.id,
++            name: antigravityServerProvider.name,
++            sort: agyRow?.sort,
++            source: 'builtin' as const,
++          },
++        ]
++      : []),
 +  ];
 +};
 +
 +/**
++ * Antigravity models are deliberately absent here: this list also feeds the
++ * system-agent and service model pickers (titles, memory, translation), and
++ * Google's terms forbid using the Antigravity CLI as a plain model backend.
++ *
 + * Serve the account's worker models with the ordinary model list, so a client without its own
 + * Claude Code entry, such as the released desktop app, can still show and reselect them.
 + */
@@ -11759,13 +12893,16 @@ index 0000000000..1e6c8b9caa
 +});
 diff --git a/apps/server/src/services/claudeCode/status.ts b/apps/server/src/services/claudeCode/status.ts
 new file mode 100644
-index 0000000000..de3238b76a
+index 0000000000..6ce5cb06b0
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/status.ts
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,61 @@
++import type { AntigravityServerStatus } from '@lobechat/types';
++
 +import { ClaudeCodeModel } from '@/database/models/claudeCode';
 +import type { LobeChatDatabase } from '@/database/type';
 +
++import { harnessAuthStatus, harnessModels } from './harness';
 +import { getClaudeCodeLogin } from './login';
 +
 +/** Explicit opt-in; absence must leave both HTTP APIs and model entry disabled. */
@@ -11776,27 +12913,49 @@ index 0000000000..de3238b76a
 +  userId: string,
 +  workspaceId?: string,
 +) => {
-+  const disabled = { authStatus: 'unknown' as const, available: false, enabled: false, models: [] };
++  const disabled = {
++    antigravity: undefined as AntigravityServerStatus | undefined,
++    authStatus: 'unknown' as const,
++    available: false,
++    enabled: false,
++    models: [],
++  };
 +  const binding = await new ClaudeCodeModel(db, userId, workspaceId).getBinding();
 +  if (!binding) return disabled;
 +  await (await import('./recover')).recoverClaudeCodeRuns(db, { userId, workspaceId });
 +  if (!isClaudeCodeServerEnabled() || !binding.enabled) return disabled;
-+  const available =
-+    binding.authStatus === 'logged_in' &&
++  const online =
 +    binding.capabilities?.protocolVersion === 1 &&
 +    !!binding.lastSeenAt &&
 +    Date.now() - binding.lastSeenAt.getTime() < 60_000;
++  const authStatus = harnessAuthStatus(binding, 'claude-code');
++  const login = getClaudeCodeLogin(binding.workerId);
++  const agy = binding.capabilities?.antigravity;
++  const agyAuth = harnessAuthStatus(binding, 'antigravity');
 +  return {
-+    authStatus: binding.authStatus,
-+    available,
++    authStatus,
++    available: online && authStatus === 'logged_in',
 +    cliVersion: binding.capabilities?.cliVersion,
 +    enabled: true,
-+    models: (binding.capabilities?.models ?? []).map(({ id, label }) => ({
++    // A login belongs to the CLI it signs in; each settings page shows its own.
++    login: login?.harness === 'antigravity' ? undefined : login,
++    models: harnessModels(binding.capabilities, 'claude-code').map(({ id, label }) => ({
 +      displayName: label,
 +      id,
 +    })),
-+    login: getClaudeCodeLogin(binding.workerId),
 +    quota: binding.capabilities?.quota,
++    ...(agy && {
++      antigravity: {
++        authStatus: agyAuth,
++        available: online && agyAuth === 'logged_in',
++        cliVersion: agy.cliVersion,
++        login: login?.harness === 'antigravity' ? login : undefined,
++        models: harnessModels(binding.capabilities, 'antigravity').map(({ id, label }) => ({
++          displayName: label,
++          id,
++        })),
++      },
++    }),
 +  };
 +};
 diff --git a/apps/server/src/services/claudeCode/toolBridge.test.ts b/apps/server/src/services/claudeCode/toolBridge.test.ts
@@ -12762,10 +13921,10 @@ index 16668d4cb8..ca4149fa73 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index d10f6cfe57..823b291456 100644
+index d10f6cfe57..7b744ddfd1 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
-@@ -194,6 +194,54 @@
+@@ -194,6 +194,71 @@
    "claudeCodeInstallGuide.menuNotification.title": "Claude Code CLI not found",
    "claudeCodeInstallGuide.reason": "LobeHub could not start Claude Code: {{message}}",
    "claudeCodeInstallGuide.title": "Install Claude Code CLI",
@@ -12817,6 +13976,23 @@ index d10f6cfe57..823b291456 100644
 +    "loggedOut": "Sign in with claude auth login in your assigned server environment to use Claude Code.",
 +    "unavailable": "Your server Claude Code connection is unavailable. Retry after the connection is restored, or contact your administrator."
 +  },
++  "antigravityProvider": {
++    "authTitle": "Google account",
++    "authDesc": "The Antigravity CLI (agy) on the worker signs in with your own Google account.",
++    "cliVersion": "Antigravity CLI version",
++    "modelsDesc": "Reported by agy on the worker. Offered only for chatting with assistants, never for system tasks such as titles, memory or translation.",
++    "terms": "For your own use only: do not connect it to bots or share it with other people (Google Antigravity terms).",
++    "login.desc": "Open Google's sign-in page and paste the code it shows. The code goes only to agy on the worker.",
++    "login.start": "Sign in with Google",
++    "login.open": "1. Open the Google sign-in page",
++    "login.codePlaceholder": "2. Paste the authorization code (or the whole callback URL)"
++  },
++  "antigravityServer": {
++    "disabled": "Antigravity (server) is not enabled for your account. Ask your administrator to assign an environment, or choose another model.",
++    "expired": "Your server Antigravity sign-in has expired. Sign in again in Settings → AI providers → Antigravity (server).",
++    "loggedOut": "Sign in with Google in Settings → AI providers → Antigravity (server) to use Antigravity.",
++    "unavailable": "Your server Antigravity connection is unavailable. Retry after the connection is restored, or contact your administrator."
++  },
    "clearCurrentMessages": "Clear current conversation messages",
    "cliAuthGuide.actions.openCloudCredentials": "Update cloud token",
    "cliAuthGuide.actions.openDocs": "Open sign-in guide",
@@ -12833,10 +14009,10 @@ index aa200df81e..f30df41a64 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index be0edc584f..1cfb3f4140 100644
+index be0edc584f..467ec82e21 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
-@@ -194,6 +194,54 @@
+@@ -194,6 +194,71 @@
    "claudeCodeInstallGuide.menuNotification.title": "未找到 Claude Code CLI",
    "claudeCodeInstallGuide.reason": "LobeHub 无法启动 Claude Code：{{message}}",
    "claudeCodeInstallGuide.title": "安装 Claude Code CLI",
@@ -12887,6 +14063,23 @@ index be0edc584f..1cfb3f4140 100644
 +    "expired": "服务器上的 Claude 登录已过期。请在分配给你的环境中运行 claude auth login 重新登录。",
 +    "loggedOut": "请在分配给你的服务器环境中运行 claude auth login 登录，然后使用 Claude Code。",
 +    "unavailable": "暂时无法连接服务器上的 Claude Code。请在连接恢复后重试，或联系管理员。"
++  },
++  "antigravityProvider": {
++    "authTitle": "Google 账号",
++    "authDesc": "worker 上的 Antigravity CLI（agy）用你自己的 Google 账号登录。",
++    "cliVersion": "Antigravity CLI 版本",
++    "modelsDesc": "由 worker 上的 agy 上报。只用于和助理聊天，不会出现在起标题、记忆、翻译等系统任务的模型选择里。",
++    "terms": "仅限你本人使用：不要接到机器人上，也不要给别人用（Google Antigravity 条款）。",
++    "login.desc": "打开 Google 官方登录页面，把页面显示的授权码粘贴到这里。授权码只会交给 worker 上的 agy。",
++    "login.start": "用 Google 登录",
++    "login.open": "1. 打开 Google 登录页面",
++    "login.codePlaceholder": "2. 粘贴授权码（或整个回调网址）"
++  },
++  "antigravityServer": {
++    "disabled": "你的账户尚未启用 Antigravity（服务器）。请联系管理员分配环境，或选择其他模型。",
++    "expired": "服务器上的 Antigravity 登录已过期。请在 设置 → AI 服务商 → Antigravity（服务器）里重新登录。",
++    "loggedOut": "请先在 设置 → AI 服务商 → Antigravity（服务器）里用 Google 账号登录，再使用 Antigravity。",
++    "unavailable": "暂时无法连接服务器上的 Antigravity。请在连接恢复后重试，或联系管理员。"
 +  },
    "clearCurrentMessages": "清空当前会话消息",
    "cliAuthGuide.actions.openCloudCredentials": "更新云端 Token",
@@ -15246,6 +16439,33 @@ index 8c3f5ded6a..f3470372de 100644
  export * from './connector';
  export * from './contact';
  export * from './dashboard';
+diff --git a/packages/heterogeneous-agents/src/adapters/antigravity/session.ts b/packages/heterogeneous-agents/src/adapters/antigravity/session.ts
+index 2a25ff9fef..f71fdfd102 100644
+--- a/packages/heterogeneous-agents/src/adapters/antigravity/session.ts
++++ b/packages/heterogeneous-agents/src/adapters/antigravity/session.ts
+@@ -112,6 +112,8 @@ export interface AntigravityAcpSessionOptions extends AcpAgentSessionOptions {
+   askUserBridge?: AskUserBridge;
+   onModel?: (model: string) => void;
+   prompt: AntigravityAcpPromptBlock[];
++  /** Appended to agy's own system prompt for this session (agy advertises `systemPrompt.append`). */
++  systemPromptAppend?: string;
+ }
+ 
+ export const buildAntigravityAcpPrompt = (
+@@ -411,7 +413,12 @@ export class AntigravityAcpSession extends AcpAgentSession<
+   private async openSession(
+     initialized: AntigravityAcpInitializeResult,
+   ): Promise<AntigravityAcpSessionResult> {
+-    const params = { cwd: this.options.cwd, mcpServers: [] };
++    const append = this.options.systemPromptAppend;
++    const params = {
++      cwd: this.options.cwd,
++      mcpServers: [],
++      ...(append && { _meta: { antigravity: { systemPrompt: { append } } } }),
++    };
+     const resumeSessionId = this.options.resumeSessionId;
+     if (!resumeSessionId) {
+       return this.client.request<AntigravityAcpSessionResult>('session/new', params);
 diff --git a/packages/heterogeneous-agents/src/adapters/claudeCode/runtime.ts b/packages/heterogeneous-agents/src/adapters/claudeCode/runtime.ts
 index 14499462fb..51e4ae7b94 100644
 --- a/packages/heterogeneous-agents/src/adapters/claudeCode/runtime.ts
@@ -15724,7 +16944,7 @@ index 0000000000..c6c475396e
 +  });
 +});
 diff --git a/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.ts b/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.ts
-index 1ee679d17b..7a2058f760 100644
+index 1ee679d17b..aa8d0c1718 100644
 --- a/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.ts
 +++ b/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.ts
 @@ -14,6 +14,8 @@ import {
@@ -15744,16 +16964,17 @@ index 1ee679d17b..7a2058f760 100644
  }
  
  /**
-@@ -98,6 +101,8 @@ export interface LobeBuiltinMcpServerOptions {
+@@ -98,6 +101,9 @@ export interface LobeBuiltinMcpServerOptions {
  
  interface RegisteredOperation {
    bridge: AskUserBridge;
 +  includeAskUser: boolean;
++  resolveToolCallId?: McpOperationOptions['resolveToolCallId'];
 +  tools?: PreparedMcpOperationTool[];
  }
  
  interface SessionEntry {
-@@ -169,7 +174,7 @@ export class LobeBuiltinMcpServer {
+@@ -169,7 +175,7 @@ export class LobeBuiltinMcpServer {
      const httpServer = http.createServer(async (req, res) => {
        // Only the `/mcp` path is part of our contract. Anything else is
        // either a misroute or a probe — answer with 404 so it's loud.
@@ -15762,7 +16983,7 @@ index 1ee679d17b..7a2058f760 100644
          res.writeHead(404, { 'content-type': 'text/plain' });
          res.end('Not Found');
          return;
-@@ -182,6 +187,21 @@ export class LobeBuiltinMcpServer {
+@@ -182,6 +188,21 @@ export class LobeBuiltinMcpServer {
        const parsed = new URL(req.url, 'http://127.0.0.1');
        const opId = parsed.searchParams.get('op') ?? undefined;
  
@@ -15784,7 +17005,7 @@ index 1ee679d17b..7a2058f760 100644
        // The MCP transport reads from req directly. We only need to extract
        // the JSON body for POST requests so it can be passed in.
        let body: unknown;
-@@ -255,12 +275,21 @@ export class LobeBuiltinMcpServer {
+@@ -255,12 +276,26 @@ export class LobeBuiltinMcpServer {
     * `--mcp-config`-ready URL. The caller spawns CC pointing at this URL
     * and merges `bridge.events()` into the producer's outbound stream.
     */
@@ -15804,11 +17025,16 @@ index 1ee679d17b..7a2058f760 100644
 +      : undefined;
      const created = bridge ?? new AskUserBridge(operationId);
 -    this.operations.set(operationId, { bridge: created });
-+    this.operations.set(operationId, { bridge: created, includeAskUser, tools });
++    this.operations.set(operationId, {
++      bridge: created,
++      includeAskUser,
++      resolveToolCallId: options.resolveToolCallId,
++      tools,
++    });
      return created;
    }
  
-@@ -271,7 +300,14 @@ export class LobeBuiltinMcpServer {
+@@ -271,7 +306,14 @@ export class LobeBuiltinMcpServer {
      this.operations.delete(operationId);
      // Drop the reverse mapping for any sessions that were bound to this op.
      for (const [sid, oid] of this.sessionIdToOpId) {
@@ -15824,7 +17050,7 @@ index 1ee679d17b..7a2058f760 100644
      }
    }
  
-@@ -311,16 +347,19 @@ export class LobeBuiltinMcpServer {
+@@ -311,16 +353,19 @@ export class LobeBuiltinMcpServer {
      body: unknown,
    ): Promise<NodeStreamableHTTPServerTransport | undefined> {
      const sessionId = (req.headers['mcp-session-id'] as string | undefined) ?? undefined;
@@ -15846,7 +17072,7 @@ index 1ee679d17b..7a2058f760 100644
      }
  
      return undefined;
-@@ -332,13 +371,20 @@ export class LobeBuiltinMcpServer {
+@@ -332,13 +377,20 @@ export class LobeBuiltinMcpServer {
     * the `onsessioninitialized` callback, so every subsequent request
     * tagged with that sessionId routes back here without reconstruction.
     */
@@ -15870,7 +17096,7 @@ index 1ee679d17b..7a2058f760 100644
  
      const transport: NodeStreamableHTTPServerTransport = new NodeStreamableHTTPServerTransport({
        onsessionclosed: (sessionId: string) => {
-@@ -346,18 +392,18 @@ export class LobeBuiltinMcpServer {
+@@ -346,18 +398,18 @@ export class LobeBuiltinMcpServer {
          this.sessionIdToOpId.delete(sessionId);
        },
        onsessioninitialized: (sessionId: string) => {
@@ -15896,7 +17122,7 @@ index 1ee679d17b..7a2058f760 100644
      return transport;
    }
  
-@@ -376,7 +422,7 @@ export class LobeBuiltinMcpServer {
+@@ -376,7 +428,7 @@ export class LobeBuiltinMcpServer {
        async (args, ctx) => {
          const sessionId = ctx.sessionId;
          const operationId = sessionId ? this.sessionIdToOpId.get(sessionId) : undefined;
@@ -15905,7 +17131,7 @@ index 1ee679d17b..7a2058f760 100644
            return errorResult(
              "Missing 'op' query parameter on MCP server URL — producer should append ?op=<operationId>",
            );
-@@ -390,6 +436,62 @@ export class LobeBuiltinMcpServer {
+@@ -390,6 +442,67 @@ export class LobeBuiltinMcpServer {
      );
    }
  
@@ -15927,7 +17153,12 @@ index 1ee679d17b..7a2058f760 100644
 +          return errorResult('The MCP operation is no longer active');
 +        }
 +
-+        const toolCallId = ctx.mcpReq._meta?.['claudecode/toolUseId'];
++        const claudeToolUseId = ctx.mcpReq._meta?.['claudecode/toolUseId'];
++        // A client that does not send Claude's tool_use id names the call itself.
++        const toolCallId =
++          typeof claudeToolUseId === 'string'
++            ? claudeToolUseId
++            : await operation.resolveToolCallId?.(tool.name, args);
 +        if (typeof toolCallId !== 'string' || !toolCallId.trim()) {
 +          return errorResult('Claude tool_use identity is required for this tool');
 +        }
@@ -15968,7 +17199,7 @@ index 1ee679d17b..7a2058f760 100644
    private registerAskUserTool(mcp: McpServer) {
      mcp.registerTool(
        ASK_USER_TOOL_NAME,
-@@ -424,6 +526,9 @@ export class LobeBuiltinMcpServer {
+@@ -424,6 +537,9 @@ export class LobeBuiltinMcpServer {
          // existing tool message on the renderer side. Without this the
          // renderer can't tie the intervention card to its tool bubble.
          const toolCallId = typeof ccToolUseId === 'string' ? ccToolUseId : undefined;
@@ -16039,10 +17270,10 @@ index 0000000000..e616c3a7fd
 +});
 diff --git a/packages/heterogeneous-agents/src/builtinMcp/operationTools.ts b/packages/heterogeneous-agents/src/builtinMcp/operationTools.ts
 new file mode 100644
-index 0000000000..cae9dfd0a0
+index 0000000000..139ee2da4f
 --- /dev/null
 +++ b/packages/heterogeneous-agents/src/builtinMcp/operationTools.ts
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,132 @@
 +import { fromJsonSchema } from '@modelcontextprotocol/server';
 +import {
 +  addFormats,
@@ -16079,6 +17310,11 @@ index 0000000000..cae9dfd0a0
 +   * of this operation and reported here; without it, registration fails.
 +   */
 +  onInvalidTool?: (name: string, error: unknown) => void;
++  /**
++   * The tool call id for a client that does not send Claude's
++   * `claudecode/toolUseId` (such as agy), from the tool name and arguments.
++   */
++  resolveToolCallId?: (name: string, args: Record<string, unknown>) => Promise<string | undefined>;
 +  /**
 +   * The complete tool set allowed for this operation. When supplied (even []),
 +   * replaces process-wide extraTools instead of adding to them.
@@ -16170,6 +17406,32 @@ index 0000000000..cae9dfd0a0
 +  }
 +  return prepared;
 +};
+diff --git a/packages/heterogeneous-agents/src/core/acp/spawnAgent.ts b/packages/heterogeneous-agents/src/core/acp/spawnAgent.ts
+index 303d3136fa..295523b3e3 100644
+--- a/packages/heterogeneous-agents/src/core/acp/spawnAgent.ts
++++ b/packages/heterogeneous-agents/src/core/acp/spawnAgent.ts
+@@ -184,7 +184,12 @@ export const spawnAntigravityAcpAgent = async (
+     commandPath: command,
+     cwd,
+     detached: options.detached,
+-    env: getHeterogeneousAgentSpawnEnv('antigravity', options.env, process.env),
++    // A server worker passes `inheritEnv: false`: agy then sees only `env`.
++    env: getHeterogeneousAgentSpawnEnv(
++      'antigravity',
++      options.env,
++      options.inheritEnv === false ? ({} as NodeJS.ProcessEnv) : process.env,
++    ),
+     onEvents: bridge.onEvents,
+     onRawMessage: teeAcpRawStdout(options.onRawStdout),
+     onRuntimeStatus: () => {},
+@@ -194,6 +199,7 @@ export const spawnAntigravityAcpAgent = async (
+     prompt,
+     resumeSessionId: options.resumeSessionId,
+     sessionId: options.operationId,
++    systemPromptAppend: options.systemPromptAppend,
+   });
+   return createAcpSpawnHandle(bridge, session, undefined, {
+     sendUserMessage: async (followUp, sendOptions) => {
 diff --git a/packages/heterogeneous-agents/src/protocol/index.ts b/packages/heterogeneous-agents/src/protocol/index.ts
 index 42341f675a..954e089e16 100644
 --- a/packages/heterogeneous-agents/src/protocol/index.ts
@@ -16192,10 +17454,10 @@ index 42341f675a..954e089e16 100644
    AgentImageBlock,
 diff --git a/packages/heterogeneous-agents/src/protocol/serverAssistant.ts b/packages/heterogeneous-agents/src/protocol/serverAssistant.ts
 new file mode 100644
-index 0000000000..1a5109257a
+index 0000000000..5290954d01
 --- /dev/null
 +++ b/packages/heterogeneous-agents/src/protocol/serverAssistant.ts
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,52 @@
 +import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
 +
 +import type { AgentPromptInput } from './types';
@@ -16215,6 +17477,8 @@ index 0000000000..1a5109257a
 +
 +export interface ClaudeCodeAssistantRequest {
 +  effort?: 'high' | 'low' | 'max' | 'medium' | 'xhigh';
++  /** The CLI that runs the turn; absent means Claude Code. */
++  harness?: 'antigravity' | 'claude-code';
 +  model: string;
 +  prompt: AgentPromptInput;
 +  protocol: typeof CLAUDE_CODE_WORKER_PROTOCOL;
@@ -16744,7 +18008,7 @@ index 0000000000..3bba683e57
 +  });
 +});
 diff --git a/packages/heterogeneous-agents/src/spawn/spawnAgent.ts b/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
-index 3fdc5d46d2..138c34b7ce 100644
+index 3fdc5d46d2..2e4288cc98 100644
 --- a/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
 +++ b/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
 @@ -43,6 +43,11 @@ import {
@@ -16784,16 +18048,21 @@ index 3fdc5d46d2..138c34b7ce 100644
    /** Initial model selected through the agent protocol after session setup (Droid/TRAE ACP). */
    initialModel?: string;
    /**
-@@ -93,6 +107,8 @@ export interface SpawnAgentOptions {
+@@ -93,6 +107,13 @@ export interface SpawnAgentOptions {
     * plain string this is unused.
     */
    inputOptions?: BuildAgentInputOptions;
 +  /** Opt into ordinary-assistant isolation. Omit to preserve existing external-agent behavior. */
 +  integrationMode?: SpawnIntegrationMode;
++  /**
++   * (Antigravity only) Text agy appends to its own system prompt for the new
++   * session (`_meta.antigravity.systemPrompt.append` of `session/new`).
++   */
++  systemPromptAppend?: string;
    /**
     * (Claude Code only) Keep stdin open while the session can still use input,
     * exposing `sendUserMessage` / `interruptTurn` on the handle. Runtime end is
-@@ -208,6 +224,12 @@ export interface SpawnAgentHandle {
+@@ -208,6 +229,12 @@ export interface SpawnAgentHandle {
     * message as a new turn instead.
     */
    sendUserMessage?: (prompt: AgentPromptInput, options?: { uuid?: string }) => Promise<boolean>;
@@ -16806,7 +18075,7 @@ index 3fdc5d46d2..138c34b7ce 100644
    /**
     * The agent's native session id, extracted from the `system:init` event.
     * Available after the `events` async iterable has been fully consumed.
-@@ -341,6 +363,35 @@ const stopStartedProcess = async (
+@@ -341,6 +368,35 @@ const stopStartedProcess = async (
   * child already started for it.
   */
  export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgentHandle> => {
@@ -16835,14 +18104,14 @@ index 3fdc5d46d2..138c34b7ce 100644
 +  ) as NodeJS.ProcessEnv;
 +  if (
 +    options.inheritEnv === false &&
-+    ['antigravity', 'cursor', 'devin', 'droid', 'grok-build', 'trae'].includes(options.agentType)
++    ['cursor', 'devin', 'droid', 'grok-build', 'trae'].includes(options.agentType)
 +  ) {
 +    throw new Error('Environment inheritance control is only supported for JSONL CLI runs');
 +  }
    if (options.agentType === 'trae') return spawnTraeAcpAgent(options);
  
    const command = resolveHeterogeneousAgentCommand(options.agentType, options.command);
-@@ -371,7 +422,7 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
+@@ -371,7 +427,7 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
    // other conversation is not answering it.
    const runtime = getHarnessRuntime(options.agentType);
    const lobeHubCli =
@@ -16851,7 +18120,7 @@ index 3fdc5d46d2..138c34b7ce 100644
        ? await runtime.prepareConversationInput(options.prompt, {
            extraArgs: options.extraArgs ?? [],
            resumed: Boolean(options.resumeSessionId),
-@@ -405,11 +456,6 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
+@@ -405,11 +461,6 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
      ...promptPlan,
      args: [...lobeHubCli.args, ...(systemPrompt?.args ?? []), ...promptPlan.args],
    };
@@ -16863,7 +18132,7 @@ index 3fdc5d46d2..138c34b7ce 100644
    // Codex builds each shell command's env from `[shell_environment_policy]`,
    // not from its own process env, so a user's `inherit = "core"` strips the
    // run context `lh` needs. Forward it as `shell_environment_policy.set.*`
-@@ -450,6 +496,8 @@ const spawnCliAgent = async (
+@@ -450,6 +501,8 @@ const spawnCliAgent = async (
    // Without, a picked mode still applies and fails closed (never bypass).
    const permissionMode = options.agentType === 'claude-code' ? options.permissionMode : undefined;
    const permissionPrompts = claudeLiveInput && !!options.askUserBridge;
@@ -16872,7 +18141,7 @@ index 3fdc5d46d2..138c34b7ce 100644
    const args = getHarnessArgsBuilder(options.agentType)({
      configArgs:
        options.agentType === 'codex'
-@@ -458,6 +506,7 @@ const spawnCliAgent = async (
+@@ -458,6 +511,7 @@ const spawnCliAgent = async (
      extraArgs: options.extraArgs ?? [],
      includePartialMessages: options.includePartialMessages ?? false,
      inputArgs: inputPlan.args,
@@ -16880,7 +18149,7 @@ index 3fdc5d46d2..138c34b7ce 100644
      liveInput: claudeLiveInput,
      permissionMode,
      permissionPrompts,
-@@ -678,26 +727,30 @@ const spawnCliAgent = async (
+@@ -678,26 +732,30 @@ const spawnCliAgent = async (
    // Wait for the images only now that stdout is read: when the child exits,
    // Node drains its unread stdio, so output (and the `end` that finishes
    // `events`) the listeners above were not there for is gone.
@@ -16926,7 +18195,7 @@ index 3fdc5d46d2..138c34b7ce 100644
      // The prompt can land in the same tick as the cancel; the race above
      // would then have picked the prompt.
      if (options.signal?.aborted) throw options.signal.reason ?? new Error('Agent start-up aborted');
-@@ -709,7 +762,10 @@ const spawnCliAgent = async (
+@@ -709,7 +767,10 @@ const spawnCliAgent = async (
      await stopStartedProcess(proc, exit, detached);
      throw error;
    }
@@ -16938,7 +18207,7 @@ index 3fdc5d46d2..138c34b7ce 100644
      // Exited before its input was ready; the handle reports how.
    } else if (claudeLive) {
      claudeLive.send(stdinPayload);
-@@ -781,6 +837,24 @@ const spawnCliAgent = async (
+@@ -781,6 +842,24 @@ const spawnCliAgent = async (
        return pipeline.sessionId;
      },
      stderr,
@@ -16964,10 +18233,10 @@ index 3fdc5d46d2..138c34b7ce 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index 2e2ded1173..21e9865852 100644
+index 2e2ded1173..6c4f2ba0ef 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
-@@ -26,6 +26,64 @@ export default {
+@@ -26,6 +26,90 @@ export default {
    'heteroAgent.antigravityQuota.error':
      'Could not query Antigravity quota. Check the device and try again.',
  
@@ -17029,6 +18298,32 @@ index 2e2ded1173..21e9865852 100644
 +    'Sign in with claude auth login in your assigned server environment to use Claude Code.',
 +  'claudeCodeServer.unavailable':
 +    'Your server Claude Code connection is unavailable. Retry after the connection is restored, or contact your administrator.',
++  'antigravityProvider.authTitle':
++    'Google account',
++  'antigravityProvider.authDesc':
++    'The Antigravity CLI (agy) on the worker signs in with your own Google account.',
++  'antigravityProvider.cliVersion':
++    'Antigravity CLI version',
++  'antigravityProvider.modelsDesc':
++    'Reported by agy on the worker. Offered only for chatting with assistants, never for system tasks such as titles, memory or translation.',
++  'antigravityProvider.terms':
++    'For your own use only: do not connect it to bots or share it with other people (Google Antigravity terms).',
++  'antigravityProvider.login.desc':
++    'Open Google\'s sign-in page and paste the code it shows. The code goes only to agy on the worker.',
++  'antigravityProvider.login.start':
++    'Sign in with Google',
++  'antigravityProvider.login.open':
++    '1. Open the Google sign-in page',
++  'antigravityProvider.login.codePlaceholder':
++    '2. Paste the authorization code (or the whole callback URL)',
++  'antigravityServer.disabled':
++    'Antigravity (server) is not enabled for your account. Ask your administrator to assign an environment, or choose another model.',
++  'antigravityServer.expired':
++    'Your server Antigravity sign-in has expired. Sign in again in Settings → AI providers → Antigravity (server).',
++  'antigravityServer.loggedOut':
++    'Sign in with Google in Settings → AI providers → Antigravity (server) to use Antigravity.',
++  'antigravityServer.unavailable':
++    'Your server Antigravity connection is unavailable. Retry after the connection is restored, or contact your administrator.',
    'sharePage.app.open': 'Open app',
    'sharePage.app.help': 'Trouble opening the app?',
    'sharePage.app.helpDescription':
@@ -17097,10 +18392,10 @@ index e33cc7fd7b..23b911895b 100644
    CometAPI = 'cometapi',
 diff --git a/packages/model-bank/src/modelProviders/claudeCode.ts b/packages/model-bank/src/modelProviders/claudeCode.ts
 new file mode 100644
-index 0000000000..6419b30021
+index 0000000000..126bd17f82
 --- /dev/null
 +++ b/packages/model-bank/src/modelProviders/claudeCode.ts
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,33 @@
 +import type { ModelProviderCard } from '../types';
 +
 +/**
@@ -17116,6 +18411,23 @@ index 0000000000..6419b30021
 +  name: 'Claude Code (server)',
 +  settings: {},
 +  url: 'https://code.claude.com/docs/en/authentication',
++} satisfies ModelProviderCard;
++
++/**
++ * Google's Antigravity CLI (`agy`) on the same worker, signed in with the
++ * owner's Google account. Like Claude Code it runs whole chat turns as the
++ * agent loop; it is never offered as a plain model for system tasks. Not part
++ * of `ModelProvider`: its settings row only keeps the listing switch.
++ */
++export const antigravityServerProvider = {
++  chatModels: [],
++  description:
++    'Use your Google account through the Antigravity CLI running on your assigned server.',
++  enabled: false,
++  id: 'antigravity-server',
++  name: 'Antigravity (server)',
++  settings: {},
++  url: 'https://antigravity.google/docs',
 +} satisfies ModelProviderCard;
 diff --git a/packages/model-runtime/src/core/protocols/anthropicMessages/generateObject.ts b/packages/model-runtime/src/core/protocols/anthropicMessages/generateObject.ts
 index eb1a5cee03..e3f438dd36 100644
@@ -17348,21 +18660,36 @@ index 0000000000..453ec738ea
 +});
 diff --git a/packages/types/src/assistantRuntime.ts b/packages/types/src/assistantRuntime.ts
 new file mode 100644
-index 0000000000..b64116f923
+index 0000000000..daff853d43
 --- /dev/null
 +++ b/packages/types/src/assistantRuntime.ts
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,54 @@
 +import type {
 +  AssistantRuntimeBackend,
 +  ClaudeCodeAuthStatus,
 +  ClaudeCodeLoginState,
 +  ClaudeCodeWorkerQuota,
++  WorkerHarness,
 +} from './claudeCode';
++
++/** Provider id of the Antigravity CLI run by the user's server worker. */
++export const ANTIGRAVITY_SERVER_PROVIDER = 'antigravity-server';
++
++/** The worker CLI a provider runs on, or none for an ordinary API provider. */
++export const resolveWorkerHarness = (provider?: string | null): WorkerHarness | undefined => {
++  if (provider === 'claude-code') return 'claude-code';
++  if (provider === ANTIGRAVITY_SERVER_PROVIDER) return 'antigravity';
++  return undefined;
++};
++
++/** The provider id that runs on a worker harness. */
++export const workerHarnessProvider = (harness: WorkerHarness): string =>
++  harness === 'antigravity' ? ANTIGRAVITY_SERVER_PROVIDER : 'claude-code';
 +
 +/** The ordinary assistant chooses an executor after preparing its context. */
 +export const resolveAssistantRuntimeBackend = (
 +  provider?: string | null,
-+): AssistantRuntimeBackend => (provider === 'claude-code' ? 'claude-code' : 'api');
++): AssistantRuntimeBackend => (resolveWorkerHarness(provider) ? 'claude-code' : 'api');
 +
 +/** Public, credential-free state for the current user's assigned worker. */
 +export interface ClaudeCodeStatus {
@@ -17377,13 +18704,26 @@ index 0000000000..b64116f923
 +  models: Array<{ displayName: string; id: string }>;
 +  /** The worker login's subscription usage, when the worker has read it. */
 +  quota?: ClaudeCodeWorkerQuota;
++  /** The same worker's Antigravity CLI, when its image ships one. */
++  antigravity?: AntigravityServerStatus;
++}
++
++/** Public, credential-free state of the worker's Antigravity CLI. */
++export interface AntigravityServerStatus {
++  authStatus: ClaudeCodeAuthStatus;
++  available: boolean;
++  cliVersion?: string;
++  /** False once the owner switched the provider off in settings. */
++  listed?: boolean;
++  login?: ClaudeCodeLoginState;
++  models: Array<{ displayName: string; id: string }>;
 +}
 diff --git a/packages/types/src/claudeCode.ts b/packages/types/src/claudeCode.ts
 new file mode 100644
-index 0000000000..ece950d102
+index 0000000000..b8cae3b308
 --- /dev/null
 +++ b/packages/types/src/claudeCode.ts
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,97 @@
 +/** Execution belongs to the ordinary assistant; this is not an assistant type. */
 +export type AssistantRuntimeBackend = 'api' | 'claude-code';
 +
@@ -17418,12 +18758,36 @@ index 0000000000..ece950d102
 + */
 +export interface ClaudeCodeLoginState {
 +  error?: string;
++  /** The CLI being signed in; absent means Claude Code. */
++  harness?: WorkerHarness;
 +  id: string;
 +  status: 'requested' | 'awaiting_code' | 'submitting' | 'succeeded' | 'failed';
 +  url?: string;
 +}
 +
++/**
++ * The CLI a worker turn runs. One worker serves both: Claude Code (provider
++ * `claude-code`) and Google's Antigravity CLI `agy` (provider
++ * `antigravity-server`). Each signs in with its owner's own account.
++ */
++export type WorkerHarness = 'antigravity' | 'claude-code';
++
++/** What the worker reports about its Antigravity CLI. */
++export interface AntigravityWorkerCapabilities {
++  authStatus: ClaudeCodeAuthStatus;
++  cliVersion?: string;
++  models?: Array<{ id: string; label: string }>;
++}
++
 +export interface ClaudeCodeWorkerCapabilities {
++  /** Present when the worker image ships `agy`. */
++  antigravity?: AntigravityWorkerCapabilities;
++  /**
++   * Claude Code's own login. Workers that also run `agy` report the binding's
++   * `authStatus` as "can serve some turn", so it is logged in when either CLI is.
++   * Absent from older workers, whose `authStatus` is Claude Code's.
++   */
++  claudeAuthStatus?: ClaudeCodeAuthStatus;
 +  cliVersion?: string;
 +  models?: Array<{ id: string; label: string }>;
 +  protocolVersion?: number;
@@ -17688,10 +19052,15 @@ index bf681c7ae6..343540e3a8 100644
      testState.resourceAccess = {
        canConfigureResource: false,
 diff --git a/src/features/ChatInput/ChatInputNotice/useChatInputNotice.ts b/src/features/ChatInput/ChatInputNotice/useChatInputNotice.ts
-index 47b7b03169..a4c0d5a9d9 100644
+index 47b7b03169..62a1dcaeac 100644
 --- a/src/features/ChatInput/ChatInputNotice/useChatInputNotice.ts
 +++ b/src/features/ChatInput/ChatInputNotice/useChatInputNotice.ts
-@@ -10,6 +10,8 @@ import {
+@@ -1,3 +1,4 @@
++import { resolveWorkerHarness } from '@lobechat/types';
+ import { toast } from '@lobehub/ui';
+ import { useCallback, useMemo, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+@@ -10,6 +11,8 @@ import {
    resolveEnableTargetProviderId,
    resolveStaleModelState,
  } from '@/features/ModelSelect/resolveStaleModelState';
@@ -17700,18 +19069,24 @@ index 47b7b03169..a4c0d5a9d9 100644
  import { useEnabledChatModels } from '@/hooks/useEnabledChatModels';
  import { usePermission } from '@/hooks/usePermission';
  import { useAgentStore } from '@/store/agent';
-@@ -20,6 +22,7 @@ import { topicSelectors } from '@/store/chat/slices/topic/selectors';
+@@ -20,6 +23,9 @@ import { topicSelectors } from '@/store/chat/slices/topic/selectors';
  import { type EnabledProviderWithModels } from '@/types/aiProvider';
  
  interface ResolveChatInputNoticeParams {
 +  backendNotice?: ReturnType<typeof claudeCodeAvailabilityNotice>;
++  /** Which server CLI the notice is about; Claude Code when absent. */
++  backendNoticeNamespace?: 'antigravityServer' | 'claudeCodeServer';
    currentChatModel?: unknown;
    isEffectiveModelPending: boolean;
    isGroupContext?: boolean;
-@@ -32,6 +35,10 @@ interface ResolveChatInputNoticeParams {
+@@ -32,6 +38,14 @@ interface ResolveChatInputNoticeParams {
  interface ResolvedChatInputNotice {
    action?: 'enableModel';
    key:
++    | 'antigravityServer.disabled'
++    | 'antigravityServer.expired'
++    | 'antigravityServer.loggedOut'
++    | 'antigravityServer.unavailable'
 +    | 'claudeCodeServer.disabled'
 +    | 'claudeCodeServer.expired'
 +    | 'claudeCodeServer.loggedOut'
@@ -17719,15 +19094,16 @@ index 47b7b03169..a4c0d5a9d9 100644
      | 'input.agentModeUnsupportedModel'
      | 'input.modelDisabled'
      | 'input.modelUnavailable'
-@@ -64,6 +71,7 @@ const findEnabledChatModel = (
+@@ -64,6 +78,8 @@ const findEnabledChatModel = (
   * - Notices ordered from the broadest input blocker to narrower configuration issues
   */
  export const resolveChatInputNotices = ({
 +  backendNotice,
++  backendNoticeNamespace,
    currentChatModel,
    isEffectiveModelPending,
    isGroupContext,
-@@ -84,6 +92,15 @@ export const resolveChatInputNotices = ({
+@@ -84,6 +100,18 @@ export const resolveChatInputNotices = ({
        type: 'warning',
      });
  
@@ -17737,13 +19113,16 @@ index 47b7b03169..a4c0d5a9d9 100644
 +    backendNotice &&
 +    backendNotice !== 'checking'
 +  ) {
-+    notices.push({ key: `claudeCodeServer.${backendNotice}`, type: 'warning' });
++    notices.push({
++      key: `${backendNoticeNamespace ?? 'claudeCodeServer'}.${backendNotice}`,
++      type: 'warning',
++    });
 +  }
 +
    // Model-config notices don't apply to heterogeneous agents (own toolchain),
    // before the model runtime config is ready, or before the effective model is
    // settled. The last one matters on a cold page load: until `agentMap` has the
-@@ -95,6 +112,7 @@ export const resolveChatInputNotices = ({
+@@ -95,6 +123,7 @@ export const resolveChatInputNotices = ({
    // config resolved.
    if (
      !isHeterogeneousAgent &&
@@ -17751,7 +19130,7 @@ index 47b7b03169..a4c0d5a9d9 100644
      isModelConfigReady &&
      !isEffectiveModelPending && // Example: an agent still references `gpt-4-32k`, or a model reclassified to
      // image/video; once absent from the chat selector, it should read as unavailable.
-@@ -206,7 +224,9 @@ export const useChatInputNotices = (): ChatInputNotice[] => {
+@@ -206,7 +235,9 @@ export const useChatInputNotices = (): ChatInputNotice[] => {
    // Waiting on it for a `fixed` agent would swallow a genuine warning.
    const isMemberOverridePending = selectionPolicy === 'member' && isPreferenceLoading;
  
@@ -17762,18 +19141,20 @@ index 47b7b03169..a4c0d5a9d9 100644
    const builtinAiModelList = useAiInfraStore((s) => s.builtinAiModelList);
    const enabledAiProviders = useAiInfraStore((s) => s.enabledAiProviders);
    const modelRedirects = useAiInfraStore((s) => s.modelRedirects);
-@@ -252,9 +272,13 @@ export const useChatInputNotices = (): ChatInputNotice[] => {
+@@ -252,9 +283,15 @@ export const useChatInputNotices = (): ChatInputNotice[] => {
    const { canUseResource, isGroupContext } = useChatInputResourceAccess();
  
    const notices = resolveChatInputNotices({
 +    backendNotice: claudeCodeAvailabilityNotice(provider, claudeCode.data, !!claudeCode.error),
++    backendNoticeNamespace:
++      resolveWorkerHarness(provider) === 'antigravity' ? 'antigravityServer' : 'claudeCodeServer',
      currentChatModel,
      isEffectiveModelPending:
 -      isAgentConfigLoading || isMemberOverridePending || isActiveTopicPending,
 +      isAgentConfigLoading ||
 +      isMemberOverridePending ||
 +      isActiveTopicPending ||
-+      (provider === 'claude-code' && claudeCode.isLoading),
++      (!!resolveWorkerHarness(provider) && claudeCode.isLoading),
      isGroupContext,
      isHeterogeneousAgent,
      isModelDisabled,
@@ -18711,24 +20092,29 @@ index db8f8368cc..9b40974961 100644
      expect(
        resolveStaleModelState({ model: 'claude-opus-4-6', provider: 'lobehub' }, context),
 diff --git a/src/features/ModelSelect/resolveStaleModelState.ts b/src/features/ModelSelect/resolveStaleModelState.ts
-index dc6d748770..c77b924a95 100644
+index dc6d748770..3a1560f117 100644
 --- a/src/features/ModelSelect/resolveStaleModelState.ts
 +++ b/src/features/ModelSelect/resolveStaleModelState.ts
-@@ -52,6 +52,9 @@ export const resolveEnableTargetProviderId = (
+@@ -1,3 +1,4 @@
++import { resolveWorkerHarness } from '@lobechat/types';
+ import { type LobeDefaultAiModelListItem } from 'model-bank';
+ 
+ import { type EnabledProviderWithModels } from '@/types/aiProvider';
+@@ -52,6 +53,9 @@ export const resolveEnableTargetProviderId = (
    },
  ): string | undefined => {
    const persisted = value?.provider;
 +  // Worker access is administrator-provisioned. An absent CLI alias must
 +  // never offer to enable a same-named model on an API-billed provider.
-+  if (persisted === 'claude-code') return undefined;
++  if (resolveWorkerHarness(persisted)) return undefined;
  
    if (
      persisted &&
-@@ -96,6 +99,7 @@ export const resolveStaleModelState = (
+@@ -96,6 +100,7 @@ export const resolveStaleModelState = (
      } as LobeDefaultAiModelListItem;
      return { meta, status: 'restricted' };
    }
-+  if (value.provider === 'claude-code') return { status: 'removed' };
++  if (resolveWorkerHarness(value.provider)) return { status: 'removed' };
  
    const findBuiltin = (id: string, providerId?: string) =>
      builtinAiModelList.find(
@@ -18744,15 +20130,146 @@ index f3dd14161d..4b89e9a593 100644
            showAbility={false}
            style={{ minWidth: 0, width: '100%' }}
            value={value}
-diff --git a/src/features/Settings/provider/detail/claudeCode/LoginControl.tsx b/src/features/Settings/provider/detail/claudeCode/LoginControl.tsx
+diff --git a/src/features/Settings/provider/detail/antigravityServer/index.tsx b/src/features/Settings/provider/detail/antigravityServer/index.tsx
 new file mode 100644
-index 0000000000..700c146932
+index 0000000000..334f1c86f6
 --- /dev/null
-+++ b/src/features/Settings/provider/detail/claudeCode/LoginControl.tsx
-@@ -0,0 +1,126 @@
++++ b/src/features/Settings/provider/detail/antigravityServer/index.tsx
+@@ -0,0 +1,125 @@
 +'use client';
 +
-+import type { ClaudeCodeAuthStatus, ClaudeCodeLoginState } from '@lobechat/types';
++import { Flexbox, Tag, Text } from '@lobehub/ui';
++import { antigravityServerProvider } from 'model-bank/modelProviders/claude-code';
++import { memo, type ReactNode, useEffect } from 'react';
++import { useTranslation } from 'react-i18next';
++
++import { SkeletonInput } from '@/components/Skeleton';
++import { useClientDataSWR } from '@/libs/swr';
++import { claudeCodeKeys } from '@/libs/swr/keys';
++import { claudeCodeService } from '@/services/claudeCode';
++import { aiProviderSelectors, useAiInfraStore } from '@/store/aiInfra';
++import { useUserStore } from '@/store/user';
++
++import ProviderConfig from '../../features/ProviderConfig';
++import LoginControl from '../claudeCode/LoginControl';
++
++const id = antigravityServerProvider.id;
++
++const AUTH_COLOR: Record<string, string | undefined> = {
++  expired: 'warning',
++  logged_in: 'success',
++  logged_out: 'error',
++};
++
++/**
++ * Google's Antigravity CLI on the same server worker as Claude Code (server).
++ * Like that page it has no API key or endpoint: the user signs the worker's
++ * `agy` in with their own Google account, and the switch decides whether its
++ * models are offered in the chat model pickers.
++ */
++const AntigravityServerProviderDetail = memo(() => {
++  const { t } = useTranslation('chat');
++  const listed = useAiInfraStore(aiProviderSelectors.isProviderEnabled(id));
++  const userId = useUserStore((s) => (s.isSignedIn ? s.user?.id : undefined));
++  const { data, isLoading, mutate } = useClientDataSWR(
++    userId ? claudeCodeKeys.status(userId) : null,
++    () => claudeCodeService.getStatus(),
++    {
++      refreshInterval: (latest) => {
++        const login = latest?.antigravity?.login;
++        return login && !['succeeded', 'failed'].includes(login.status) ? 2000 : 15_000;
++      },
++    },
++  );
++  const agy = data?.antigravity;
++
++  // The model pickers read the listed flag from this status; refresh it with the switch.
++  useEffect(() => {
++    if (agy && agy.listed !== listed) void mutate();
++  }, [listed]);
++
++  const value = (node: ReactNode) => (isLoading && !data ? <SkeletonInput /> : node);
++  const authStatus = agy?.authStatus ?? 'unknown';
++
++  return (
++    <ProviderConfig
++      {...antigravityServerProvider}
++      id={id}
++      showAceGcm={false}
++      source={'builtin'}
++      apiKeyItems={[
++        {
++          children: value(
++            <Tag color={agy?.available ? 'success' : 'default'}>
++              {t(agy?.available ? 'claudeCodeProvider.online' : 'claudeCodeProvider.offline')}
++            </Tag>,
++          ),
++          desc: t('antigravityProvider.terms'),
++          label: t('claudeCodeProvider.worker'),
++        },
++        {
++          children: value(
++            <Tag color={AUTH_COLOR[authStatus]}>{t(`claudeCodeProvider.auth.${authStatus}`)}</Tag>,
++          ),
++          desc: t('antigravityProvider.authDesc'),
++          label: t('antigravityProvider.authTitle'),
++        },
++        ...(data?.enabled && agy
++          ? [
++              {
++                children: (
++                  <LoginControl
++                    authStatus={authStatus}
++                    harness={'antigravity'}
++                    login={agy.login}
++                    onChange={() => mutate()}
++                  />
++                ),
++                desc: t('antigravityProvider.login.desc'),
++                label: t('claudeCodeProvider.login.title'),
++              },
++            ]
++          : []),
++        {
++          children: value(<Text type={'secondary'}>{agy?.cliVersion ?? '-'}</Text>),
++          label: t('antigravityProvider.cliVersion'),
++        },
++        {
++          children: value(
++            agy?.models.length ? (
++              <Flexbox horizontal gap={4} justify={'flex-end'} wrap={'wrap'}>
++                {agy.models.map((model) => (
++                  <Tag key={model.id}>{model.displayName}</Tag>
++                ))}
++              </Flexbox>
++            ) : (
++              <Text type={'secondary'}>{t('claudeCodeProvider.noModels')}</Text>
++            ),
++          ),
++          desc: t(listed ? 'antigravityProvider.modelsDesc' : 'claudeCodeProvider.modelsHidden'),
++          label: t('claudeCodeProvider.models'),
++        },
++      ]}
++      settings={{
++        ...antigravityServerProvider.settings,
++        disableBrowserRequest: true,
++        showApiKey: true,
++        showChecker: false,
++      }}
++    />
++  );
++});
++
++export default AntigravityServerProviderDetail;
+diff --git a/src/features/Settings/provider/detail/claudeCode/LoginControl.tsx b/src/features/Settings/provider/detail/claudeCode/LoginControl.tsx
+new file mode 100644
+index 0000000000..d13318a54c
+--- /dev/null
++++ b/src/features/Settings/provider/detail/claudeCode/LoginControl.tsx
+@@ -0,0 +1,130 @@
++'use client';
++
++import type { ClaudeCodeAuthStatus, ClaudeCodeLoginState, WorkerHarness } from '@lobechat/types';
 +import { Button, Flexbox, InputPassword, Tag, Text, toast } from '@lobehub/ui';
 +import { memo, useState } from 'react';
 +import { useTranslation } from 'react-i18next';
@@ -18761,6 +20278,8 @@ index 0000000000..700c146932
 +
 +interface LoginControlProps {
 +  authStatus: ClaudeCodeAuthStatus;
++  /** The worker CLI to sign in; Claude Code when absent. */
++  harness?: WorkerHarness;
 +  login?: ClaudeCodeLoginState;
 +  /** Refresh the status after each step, so the next state shows at once. */
 +  onChange: () => Promise<unknown>;
@@ -18771,8 +20290,10 @@ index 0000000000..700c146932
 + * official `claude auth login`; the user opens its authorization page and
 + * pastes the code it shows back here.
 + */
-+const LoginControl = memo<LoginControlProps>(({ authStatus, login, onChange }) => {
++const LoginControl = memo<LoginControlProps>(({ authStatus, harness, login, onChange }) => {
 +  const { t } = useTranslation('chat');
++  // The Antigravity CLI signs in with Google; its own wording names that page.
++  const own = harness === 'antigravity' ? 'antigravityProvider' : 'claudeCodeProvider';
 +  const [code, setCode] = useState('');
 +  const [busy, setBusy] = useState(false);
 +
@@ -18791,7 +20312,7 @@ index 0000000000..700c146932
 +  const start = () =>
 +    run(async () => {
 +      setCode('');
-+      await claudeCodeService.startLogin();
++      await claudeCodeService.startLogin(harness);
 +    });
 +
 +  const submit = () =>
@@ -18806,7 +20327,7 @@ index 0000000000..700c146932
 +      {t(
 +        authStatus === 'logged_in'
 +          ? 'claudeCodeProvider.login.relogin'
-+          : 'claudeCodeProvider.login.start',
++          : `${own}.login.start`,
 +      )}
 +    </Button>
 +  );
@@ -18855,13 +20376,13 @@ index 0000000000..700c146932
 +  return (
 +    <Flexbox gap={8} style={{ maxWidth: 420, width: '100%' }}>
 +      <Button block href={login.url} rel={'noopener noreferrer'} target={'_blank'} type={'primary'}>
-+        {t('claudeCodeProvider.login.open')}
++        {t(`${own}.login.open`)}
 +      </Button>
 +      <Flexbox horizontal gap={8}>
 +        <InputPassword
 +          autoComplete={'off'}
 +          disabled={submitting}
-+          placeholder={t('claudeCodeProvider.login.codePlaceholder')}
++          placeholder={t(`${own}.login.codePlaceholder`)}
 +          value={code}
 +          onChange={(event) => setCode(event.target.value)}
 +          onPressEnter={() => code.trim() && void submit()}
@@ -19091,10 +20612,10 @@ index 0000000000..663cdd5131
 +
 +export default ClaudeCodeProviderDetail;
 diff --git a/src/features/Settings/provider/detail/index.tsx b/src/features/Settings/provider/detail/index.tsx
-index 819d86050f..fed0a4c605 100644
+index 819d86050f..a34300f392 100644
 --- a/src/features/Settings/provider/detail/index.tsx
 +++ b/src/features/Settings/provider/detail/index.tsx
-@@ -45,6 +45,10 @@ const AzureAI = dynamic(() => import('./azureai'), {
+@@ -45,6 +45,14 @@ const AzureAI = dynamic(() => import('./azureai'), {
    loading: () => <SurfaceSkeleton header={false} variant={'form'} />,
    ssr: false,
  });
@@ -19102,13 +20623,20 @@ index 819d86050f..fed0a4c605 100644
 +  loading: () => <SurfaceSkeleton header={false} variant={'form'} />,
 +  ssr: false,
 +});
++const AntigravityServer = dynamic(() => import('./antigravityServer'), {
++  loading: () => <SurfaceSkeleton header={false} variant={'form'} />,
++  ssr: false,
++});
  const Azure = dynamic(() => import('./azure'), {
    loading: () => <SurfaceSkeleton header={false} variant={'form'} />,
    ssr: false,
-@@ -79,6 +83,9 @@ const ProviderDetailPage = (props: ProviderDetailPageProps) => {
+@@ -79,6 +87,12 @@ const ProviderDetailPage = (props: ProviderDetailPageProps) => {
      case 'bedrock': {
        return <Bedrock />;
      }
++    case 'antigravity-server': {
++      return <AntigravityServer />;
++    }
 +    case 'claude-code': {
 +      return <ClaudeCode />;
 +    }
@@ -19117,10 +20645,10 @@ index 819d86050f..fed0a4c605 100644
      }
 diff --git a/src/hooks/claudeCodeModels.test.ts b/src/hooks/claudeCodeModels.test.ts
 new file mode 100644
-index 0000000000..d6b77e5dfe
+index 0000000000..aa407d3979
 --- /dev/null
 +++ b/src/hooks/claudeCodeModels.test.ts
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,131 @@
 +import type { ClaudeCodeStatus } from '@lobechat/types';
 +import { describe, expect, it } from 'vitest';
 +
@@ -19211,52 +20739,118 @@ index 0000000000..d6b77e5dfe
 +    ).toBe('loggedOut');
 +  });
 +});
++
++describe('Antigravity (server) model options', () => {
++  const withAgy: ClaudeCodeStatus = {
++    ...status,
++    antigravity: {
++      authStatus: 'logged_in',
++      available: true,
++      models: [{ displayName: 'Gemini 4 Neon (High)', id: 'gemini-4-neon-high' }],
++    },
++  };
++
++  it('adds agy’s models on chat surfaces only while its own switch is on', () => {
++    const result = appendClaudeCodeModels(apiProviders, withAgy, 'server');
++    expect(result.map(({ id }) => id)).toEqual(['anthropic', 'claude-code', 'antigravity-server']);
++    expect(result.at(-1)?.children[0]).toMatchObject({
++      displayName: 'Antigravity (server) · Gemini 4 Neon (High)',
++      id: 'gemini-4-neon-high',
++    });
++    const hidden = { ...withAgy, antigravity: { ...withAgy.antigravity!, listed: false } };
++    expect(appendClaudeCodeModels(apiProviders, hidden, 'server').map(({ id }) => id)).toEqual([
++      'anthropic',
++      'claude-code',
++    ]);
++    // Claude Code switched off leaves agy listed.
++    expect(
++      appendClaudeCodeModels(apiProviders, { ...withAgy, listed: false }, 'server').map(
++        ({ id }) => id,
++      ),
++    ).toEqual(['anthropic', 'antigravity-server']);
++  });
++
++  it('warns about agy’s own sign-in, not Claude’s', () => {
++    const agyOut = {
++      ...withAgy,
++      antigravity: { ...withAgy.antigravity!, authStatus: 'logged_out' as const },
++    };
++    expect(claudeCodeAvailabilityNotice('antigravity-server', agyOut)).toBe('loggedOut');
++    expect(claudeCodeAvailabilityNotice('claude-code', agyOut)).toBeUndefined();
++    expect(claudeCodeAvailabilityNotice('antigravity-server', status)).toBe('unavailable');
++  });
++});
 diff --git a/src/hooks/claudeCodeModels.ts b/src/hooks/claudeCodeModels.ts
 new file mode 100644
-index 0000000000..98a69c8ce4
+index 0000000000..edc2e6474c
 --- /dev/null
 +++ b/src/hooks/claudeCodeModels.ts
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,83 @@
 +import type { ClaudeCodeStatus } from '@lobechat/types';
++import { resolveWorkerHarness } from '@lobechat/types';
 +import { ModelProvider } from 'model-bank/modelProvider';
-+import { claudeCodeProvider } from 'model-bank/modelProviders/claude-code';
++import {
++  antigravityServerProvider,
++  claudeCodeProvider,
++} from 'model-bank/modelProviders/claude-code';
 +
 +import type { EnabledProviderWithModels } from '@/types/aiProvider';
 +
-+/** Only explicit ordinary-chat surfaces opt into this list. */
++const uniqueModels = (models: Array<{ displayName: string; id: string }>) => {
++  const seen = new Set<string>();
++  return models.filter((model) => {
++    if (!model.id || seen.has(model.id)) return false;
++    seen.add(model.id);
++    return true;
++  });
++};
++
++const workerProvider = (
++  id: string,
++  name: string,
++  models: Array<{ displayName: string; id: string }>,
++): EnabledProviderWithModels => ({
++  children: models.map((model) => ({
++    abilities: { files: true, functionCall: true, vision: true },
++    displayName: `${name} · ${model.displayName}`,
++    id: model.id,
++  })),
++  id,
++  name,
++  source: 'builtin',
++});
++
++/**
++ * Only explicit ordinary-chat surfaces opt into this list. The Antigravity CLI
++ * models are only ever added here, never to the ordinary model list that the
++ * service (system task) pickers read.
++ */
 +export const appendClaudeCodeModels = (
 +  providers: EnabledProviderWithModels[],
 +  status: ClaudeCodeStatus | undefined,
 +  providerName: string,
 +): EnabledProviderWithModels[] => {
-+  const apiProviders = providers.some((provider) => provider.id === ModelProvider.ClaudeCode)
-+    ? providers.filter((provider) => provider.id !== ModelProvider.ClaudeCode)
++  const workerIds = new Set<string>([ModelProvider.ClaudeCode, antigravityServerProvider.id]);
++  const apiProviders = providers.some((provider) => workerIds.has(provider.id))
++    ? providers.filter((provider) => !workerIds.has(provider.id))
 +    : providers;
-+  if (!status?.enabled || status.listed === false || status.models.length === 0) {
-+    return apiProviders;
++  if (!status?.enabled) return apiProviders;
++
++  const result = [...apiProviders];
++  const models = status.listed === false ? [] : uniqueModels(status.models);
++  if (models.length > 0) {
++    result.push(
++      workerProvider(ModelProvider.ClaudeCode, providerName || claudeCodeProvider.name, models),
++    );
 +  }
-+
-+  const seen = new Set<string>();
-+  const models = status.models.filter((model) => {
-+    if (!model.id || seen.has(model.id)) return false;
-+    seen.add(model.id);
-+    return true;
-+  });
-+  if (models.length === 0) return apiProviders;
-+
-+  return [
-+    ...apiProviders,
-+    {
-+      children: models.map((model) => ({
-+        abilities: { files: true, functionCall: true, vision: true },
-+        displayName: `${providerName} · ${model.displayName}`,
-+        id: model.id,
-+      })),
-+      id: ModelProvider.ClaudeCode,
-+      name: providerName || claudeCodeProvider.name,
-+      source: 'builtin',
-+    },
-+  ];
++  const agy = status.antigravity;
++  const agyModels = agy && agy.listed !== false ? uniqueModels(agy.models) : [];
++  if (agyModels.length > 0) {
++    result.push(
++      workerProvider(antigravityServerProvider.id, antigravityServerProvider.name, agyModels),
++    );
++  }
++  return result.length === apiProviders.length ? apiProviders : result;
 +};
 +
 +export const claudeCodeAvailabilityNotice = (
@@ -19264,13 +20858,16 @@ index 0000000000..98a69c8ce4
 +  status: ClaudeCodeStatus | undefined,
 +  hasError = false,
 +): 'checking' | 'disabled' | 'expired' | 'loggedOut' | 'unavailable' | undefined => {
-+  if (provider !== ModelProvider.ClaudeCode) return;
++  const harness = resolveWorkerHarness(provider);
++  if (!harness) return;
 +  if (hasError) return 'unavailable';
 +  if (!status) return 'checking';
 +  if (!status.enabled) return 'disabled';
-+  if (status.authStatus === 'expired') return 'expired';
-+  if (status.authStatus === 'logged_out') return 'loggedOut';
-+  if (!status.available || status.authStatus === 'unknown') return 'unavailable';
++  const cli = harness === 'antigravity' ? status.antigravity : status;
++  if (!cli) return 'unavailable';
++  if (cli.authStatus === 'expired') return 'expired';
++  if (cli.authStatus === 'logged_out') return 'loggedOut';
++  if (!cli.available || cli.authStatus === 'unknown') return 'unavailable';
 +};
 diff --git a/src/hooks/useClaudeCodeModels.test.ts b/src/hooks/useClaudeCodeModels.test.ts
 new file mode 100644
@@ -19418,12 +21015,13 @@ index 44b0cedd63..33a597ea3f 100644
 +  });
  });
 diff --git a/src/libs/providerIcon.ts b/src/libs/providerIcon.ts
-index d358538f16..bd8fb4864a 100644
+index d358538f16..4dd124d344 100644
 --- a/src/libs/providerIcon.ts
 +++ b/src/libs/providerIcon.ts
-@@ -1,17 +1,53 @@
+@@ -1,17 +1,79 @@
  /* eslint-disable eslint-core/no-restricted-imports -- the lazy wrapper in @/components/LobeIcons is the only importer */
  import {
++  Antigravity,
 +  ClaudeCode,
    ProviderCombine as LobeProviderCombine,
    ProviderIcon as LobeProviderIcon,
@@ -19440,6 +21038,15 @@ index d358538f16..bd8fb4864a 100644
 +// (`claude-code`), so it would fall back to a generic glyph; its agent artwork
 +// stands in. Every other provider renders exactly as before.
 +const CLAUDE_CODE = 'claude-code';
++// The server Antigravity CLI backend (`antigravity-server`) likewise borrows the
++// agent's artwork; any variant the icon set lacks falls back to its plain glyph.
++const ANTIGRAVITY_SERVER = 'antigravity-server';
++type IconVariants = typeof Antigravity & {
++  Avatar?: typeof Antigravity;
++  Color?: typeof Antigravity;
++  Combine?: typeof Antigravity;
++};
++const AntigravityIcon = Antigravity as IconVariants;
 +
 +type ProviderIconProps = ComponentProps<typeof LobeProviderIcon>;
 +type ProviderCombineProps = ComponentProps<typeof LobeProviderCombine>;
@@ -19451,6 +21058,16 @@ index d358538f16..bd8fb4864a 100644
 -export const ProviderIcon = LobeProviderIcon;
 -export const ProviderCombine = LobeProviderCombine;
 +export const ProviderIcon = memo<ProviderIconProps>((props) => {
++  if (props.provider === ANTIGRAVITY_SERVER) {
++    const { className, size = 12, style, type = 'avatar' } = props;
++    const variant =
++      type === 'avatar'
++        ? AntigravityIcon.Avatar
++        : type === 'mono'
++          ? undefined
++          : AntigravityIcon.Color;
++    return createElement(variant ?? Antigravity, { className, size, style });
++  }
 +  if (props.provider !== CLAUDE_CODE) return createElement(LobeProviderIcon, props);
 +  // Same default size as the catalog icon.
 +  const { className, shape, size = 12, style, type = 'avatar' } = props;
@@ -19468,7 +21085,13 @@ index d358538f16..bd8fb4864a 100644
 +});
 +
 +export const ProviderCombine = memo<ProviderCombineProps>((props) =>
-+  props.provider === CLAUDE_CODE
++  props.provider === ANTIGRAVITY_SERVER
++    ? createElement(AntigravityIcon.Combine ?? Antigravity, {
++        className: props.className,
++        size: props.size,
++        style: props.style,
++      })
++    : props.provider === CLAUDE_CODE
 +    ? createElement(ClaudeCode.Combine, {
 +        className: props.className,
 +        size: props.size,
@@ -19607,11 +21230,11 @@ index 3becd8f4fa..c9787b7f35 100644
            model: config.model,
 diff --git a/src/services/claudeCode.ts b/src/services/claudeCode.ts
 new file mode 100644
-index 0000000000..8c565bde07
+index 0000000000..acb7eeeacf
 --- /dev/null
 +++ b/src/services/claudeCode.ts
 @@ -0,0 +1,23 @@
-+import type { ClaudeCodeStatus } from '@lobechat/types';
++import type { ClaudeCodeStatus, WorkerHarness } from '@lobechat/types';
 +
 +import { lambdaClient } from '@/libs/trpc/client';
 +
@@ -19620,8 +21243,8 @@ index 0000000000..8c565bde07
 +    return lambdaClient.claudeCode.status.query();
 +  }
 +
-+  startLogin() {
-+    return lambdaClient.claudeCode.startLogin.mutate();
++  startLogin(harness?: WorkerHarness) {
++    return lambdaClient.claudeCode.startLogin.mutate(harness ? { harness } : undefined);
 +  }
 +
 +  submitLoginCode(id: string, code: string) {
@@ -19658,30 +21281,35 @@ index c8e23269d0..f5142ec34b 100644
        expect(aiModelSelectors.isModelSupportToolUse('model1', 'provider1')(mockState)).toBe(true);
        expect(aiModelSelectors.isModelSupportToolUse('model4', 'provider2')(mockState)).toBe(false);
 diff --git a/src/store/aiInfra/slices/aiModel/selectors.ts b/src/store/aiInfra/slices/aiModel/selectors.ts
-index 18204d569f..66c42be8f4 100644
+index 18204d569f..45010df605 100644
 --- a/src/store/aiInfra/slices/aiModel/selectors.ts
 +++ b/src/store/aiInfra/slices/aiModel/selectors.ts
-@@ -69,18 +69,23 @@ const getEnabledModelById = (id: string, provider: string) => (s: AIProviderStor
+@@ -1,3 +1,4 @@
++import { resolveWorkerHarness } from '@lobechat/types';
+ import type { AiProviderModelListItem } from 'model-bank';
+ import {
+   AiModelSourceEnum,
+@@ -69,18 +70,23 @@ const getEnabledModelById = (id: string, provider: string) => (s: AIProviderStor
    s.enabledAiModels?.find((i) => i.id === id && (provider ? provider === i.providerId : true));
  
  const isModelSupportToolUse = (id: string, provider: string) => (s: AIProviderStoreState) => {
 +  // This ordinary-chat backend bridges the current tool surface itself; it
 +  // has no API-provider model row. Availability is checked on every server run.
-+  if (provider === 'claude-code') return true;
++  if (resolveWorkerHarness(provider)) return true;
    const model = getEnabledModelById(id, provider)(s);
  
    return model?.abilities?.functionCall || false;
  };
  
  const isModelSupportFiles = (id: string, provider: string) => (s: AIProviderStoreState) => {
-+  if (provider === 'claude-code') return true;
++  if (resolveWorkerHarness(provider)) return true;
    const model = getEnabledModelById(id, provider)(s);
  
    return model?.abilities?.files;
  };
  
  const isModelSupportVision = (id: string, provider: string) => (s: AIProviderStoreState) => {
-+  if (provider === 'claude-code') return true;
++  if (resolveWorkerHarness(provider)) return true;
    const model = getEnabledModelById(id, provider)(s);
  
    return model?.abilities?.vision || false;
@@ -19928,13 +21556,13 @@ index 0000000000..da0a7150f0
 +});
 diff --git a/src/store/chat/slices/agentRun/actions/dispatch/resolveAssistantTransport.ts b/src/store/chat/slices/agentRun/actions/dispatch/resolveAssistantTransport.ts
 new file mode 100644
-index 0000000000..dae8e6ac78
+index 0000000000..3c85038029
 --- /dev/null
 +++ b/src/store/chat/slices/agentRun/actions/dispatch/resolveAssistantTransport.ts
 @@ -0,0 +1,32 @@
 +import { isHeterogeneousAgentModelId } from '@lobechat/const';
 +import type { HeterogeneousProviderConfig } from '@lobechat/types';
-+import { resolveAssistantRuntimeBackend } from '@lobechat/types';
++import { resolveAssistantRuntimeBackend, resolveWorkerHarness } from '@lobechat/types';
 +
 +interface ModelSelection {
 +  agentId?: string | null;
@@ -19958,7 +21586,7 @@ index 0000000000..dae8e6ac78
 +    configuredProvider ??
 +    (!isGatewayMode &&
 +    runtimeBackend !== 'claude-code' &&
-+    agent?.provider !== 'claude-code' &&
++    !resolveWorkerHarness(agent?.provider) &&
 +    isHeterogeneousAgentModelId(agent?.model)
 +      ? { type: agent.model }
 +      : undefined);
