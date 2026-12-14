@@ -900,29 +900,1060 @@ index 0000000000..7ebefc246d
 +  assertWorkerStartup(process.argv[2]);
 +  console.info('Worker module startup smoke passed');
 +}
-diff --git a/apps/claude-code-worker/src/agySession.test.ts b/apps/claude-code-worker/src/agySession.test.ts
+diff --git a/apps/claude-code-worker/src/agyHost.test.ts b/apps/claude-code-worker/src/agyHost.test.ts
 new file mode 100644
-index 0000000000..6c36bd0628
+index 0000000000..112a4e0845
 --- /dev/null
-+++ b/apps/claude-code-worker/src/agySession.test.ts
-@@ -0,0 +1,221 @@
-+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
++++ b/apps/claude-code-worker/src/agyHost.test.ts
+@@ -0,0 +1,355 @@
++import { mkdtemp, rm } from 'node:fs/promises';
 +import os from 'node:os';
 +import path from 'node:path';
-+import { PassThrough } from 'node:stream';
 +
-+import type { AskUserBridge } from '@lobechat/heterogeneous-agents/askUser';
++import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
++import { AskUserBridge } from '@lobechat/heterogeneous-agents/askUser';
 +import type {
 +  LobeBuiltinMcpServer,
 +  McpOperationOptions,
 +} from '@lobechat/heterogeneous-agents/builtinMcp';
-+import type { SpawnAgentHandle, SpawnAgentOptions } from '@lobechat/heterogeneous-agents/spawn';
++import type {
++  ClaudeCodeAssistantRequest,
++  ServerAssistantConversation,
++} from '@lobechat/heterogeneous-agents/protocol';
++import type { AcpRpcMessage, AcpStdioClient } from '@lobechat/heterogeneous-agents/spawn';
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 +
-+import { AgyToolCallLedger, buildAgySystemPrompt, startAgySession } from './agySession';
++import { AgyHost, contextUpdate, continuationMismatch } from './agyHost';
 +import type { WorkerApi } from './api';
 +import { runOperation } from './runner';
-+import { testClaim, testConfig, testEvent } from './testUtils';
++import { testClaim, testConfig } from './testUtils';
++
++const tool = {
++  apiName: 'search',
++  description: 'Search the web.',
++  identifier: 'lobe-web-browsing',
++  inputSchema: { properties: { q: { type: 'string' } }, type: 'object' as const },
++  name: 'lobe-web-browsing____search',
++  type: 'builtin',
++};
++
++const user = (id: string, digest = `d-${id}`) => ({ digest, id, role: 'user' });
++const answer = (id: string, operationId: string) => ({
++  digest: `d-${id}`,
++  id,
++  operationId,
++  role: 'assistant',
++});
++
++/** A stand-in for `agy acp`: answers every prompt with one text chunk. */
++const fakeAgy = () => {
++  const requests: Array<{ method: string; params: any }> = [];
++  const notified: Array<{ method: string; params: any }> = [];
++  let sessions = 0;
++  let closed = 0;
++  let handlers!: {
++    onMessage: (message: AcpRpcMessage) => Promise<void> | void;
++    onServerRequest: (message: AcpRpcMessage) => Promise<unknown> | unknown;
++  };
++  const client = {
++    close: () => {
++      closed += 1;
++    },
++    drain: async () => {},
++    notify: (method: string, params: unknown) => notified.push({ method, params }),
++    pid: 42,
++    request: async (method: string, params: any) => {
++      requests.push({ method, params });
++      if (method === 'initialize') return { protocolVersion: 1 };
++      if (method === 'session/new') return { sessionId: `session-${++sessions}` };
++      if (method === 'session/prompt') {
++        await handlers.onMessage({
++          method: 'session/update',
++          params: {
++            sessionId: params.sessionId,
++            update: { content: { text: 'hi', type: 'text' }, sessionUpdate: 'agent_message_chunk' },
++          },
++        });
++        // Another session's output never reaches this turn.
++        await handlers.onMessage({
++          method: 'session/update',
++          params: {
++            sessionId: 'elsewhere',
++            update: { content: { text: 'leak', type: 'text' }, sessionUpdate: 'agent_message_chunk' },
++          },
++        });
++        return { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 2 } };
++      }
++      return {};
++    },
++    start: async () => {},
++  };
++  return {
++    get closed() {
++      return closed;
++    },
++    create: (given: typeof handlers) => {
++      handlers = given;
++      return client as unknown as AcpStdioClient;
++    },
++    methods: () => requests.map(({ method }) => method),
++    notified,
++    requests,
++  };
++};
++
++describe('the resident agy host', () => {
++  let root: string;
++  let registered: Map<string, McpOperationOptions>;
++  const mcp = {
++    registerOperation: (id: string, _bridge: unknown, options: McpOperationOptions) => {
++      registered.set(id, options);
++    },
++    unregisterOperation: (id: string) => registered.delete(id),
++    urlForOperation: (id: string) => `http://127.0.0.1:1234/mcp?op=${id}`,
++  } as unknown as LobeBuiltinMcpServer;
++
++  beforeEach(async () => {
++    root = await mkdtemp(path.join(os.tmpdir(), 'agy-host-'));
++    registered = new Map();
++  });
++  afterEach(async () => {
++    await rm(root, { force: true, recursive: true });
++  });
++
++  const request = (
++    conversation: ServerAssistantConversation,
++    overrides: Partial<ClaudeCodeAssistantRequest> = {},
++  ): ClaudeCodeAssistantRequest => ({
++    ...testClaim().request,
++    conversation,
++    harness: 'antigravity',
++    model: 'gemini-4-neon-high',
++    prompt: 'FULL HISTORY',
++    systemPrompt: 'Assistant role\nToday is Monday',
++    tools: [tool],
++    ...overrides,
++  });
++
++  const runTurn = async (
++    host: AgyHost,
++    operationId: string,
++    given: ClaudeCodeAssistantRequest,
++    completed = true,
++  ) => {
++    const sent: unknown[] = [];
++    const { plan, session } = await host.startTurn({
++      bridge: new AskUserBridge(operationId),
++      operationId,
++      request: given,
++      resolvePrompt: async (prompt) => {
++        sent.push(prompt);
++        return prompt;
++      },
++    });
++    const events: AgentStreamEvent[] = [];
++    for await (const event of session.handle.events) events.push(event);
++    const exit = await session.handle.exit;
++    session.settle?.(completed);
++    await session.dispose();
++    return { events, exit, plan, sent };
++  };
++
++  const first = (op = 'op-1') =>
++    request({
++      continuationPrompt: 'hello',
++      current: user('u1'),
++      key: 'topic-1:',
++      messages: [],
++    });
++  const second = (messages = [user('u1'), answer('a1', 'op-1')], systemPrompt?: string) =>
++    request(
++      { continuationPrompt: 'again', current: user('u2'), key: 'topic-1:', messages },
++      systemPrompt ? { systemPrompt } : {},
++    );
++
++  it('starts a session with LobeHub’s tools and prompt, then continues it with only the new message', async () => {
++    const agy = fakeAgy();
++    const host = new AgyHost({ config: testConfig(root), createClient: agy.create, idleMs: 60_000, mcp });
++
++    const one = await runTurn(host, 'op-1', first());
++    expect(one.plan.mode).toBe('new');
++    expect(one.exit).toEqual({ code: 0, signal: null });
++    expect(one.sent).toEqual(['FULL HISTORY']);
++    const created = agy.requests.find(({ method }) => method === 'session/new')!;
++    expect(created.params._meta.antigravity.systemPrompt.append).toContain('Assistant role');
++    expect(created.params.mcpServers).toEqual([
++      { headers: [], name: 'lobe', type: 'http', url: expect.stringContaining('op=agy-') },
++    ]);
++    expect(agy.requests).toContainEqual({
++      method: 'session/set_config_option',
++      params: { configId: 'model', sessionId: 'session-1', value: 'gemini-4-neon-high' },
++    });
++    const text = one.events
++      .filter((event) => event.type === 'stream_chunk')
++      .map((event) => (event.data as any)?.content ?? '')
++      .join('');
++    expect(text).toContain('hi');
++    expect(text).not.toContain('leak');
++    // The session's MCP registration outlives the turn, for the next one.
++    expect(registered.size).toBe(1);
++
++    const two = await runTurn(host, 'op-2', second());
++    expect(two.plan).toEqual({ mode: 'continue' });
++    expect(two.sent).toEqual(['again']);
++    expect(agy.methods().filter((method) => method === 'session/new')).toHaveLength(1);
++    expect(agy.methods().filter((method) => method === 'initialize')).toHaveLength(1);
++    expect(agy.requests.at(-1)).toMatchObject({
++      method: 'session/prompt',
++      params: { prompt: [{ text: 'again', type: 'text' }], sessionId: 'session-1' },
++    });
++    await host.stop();
++    expect(registered.size).toBe(0);
++    expect(agy.closed).toBe(1);
++  });
++
++  it('starts over from the full history when the branch is not what the session holds', async () => {
++    const agy = fakeAgy();
++    const host = new AgyHost({ config: testConfig(root), createClient: agy.create, idleMs: 60_000, mcp });
++    await runTurn(host, 'op-1', first());
++
++    // The user edited the first message.
++    const edited = await runTurn(host, 'op-2', second([user('u1', 'edited'), answer('a1', 'op-1')]));
++    expect(edited.plan).toEqual({ freshReason: 'history changed', mode: 'new' });
++    expect(edited.sent).toEqual(['FULL HISTORY']);
++    expect(agy.methods()).toContain('session/close');
++    expect(host.liveSessions).toBe(1);
++    await host.stop();
++  });
++
++  it('drops a session whose turn did not complete', async () => {
++    const agy = fakeAgy();
++    const host = new AgyHost({ config: testConfig(root), createClient: agy.create, idleMs: 60_000, mcp });
++    await runTurn(host, 'op-1', first(), false);
++    expect(host.liveSessions).toBe(0);
++    const next = await runTurn(host, 'op-2', second());
++    expect(next.plan).toEqual({ freshReason: 'no session for this topic', mode: 'new' });
++    await host.stop();
++  });
++
++  it('hands over what changed in LobeHub’s context with the next message', async () => {
++    const agy = fakeAgy();
++    const host = new AgyHost({ config: testConfig(root), createClient: agy.create, idleMs: 60_000, mcp });
++    await runTurn(host, 'op-1', first());
++    const next = await runTurn(
++      host,
++      'op-2',
++      second(undefined, 'Assistant role\nToday is Tuesday'),
++    );
++    expect(next.plan.mode).toBe('continue');
++    expect(next.sent).toEqual([
++      [
++        {
++          text: expect.stringMatching(/LobeHub context update[\S\s]*\nToday is Tuesday$/),
++          type: 'text',
++        },
++        { text: 'again', type: 'text' },
++      ],
++    ]);
++    await host.stop();
++  });
++
++  it('stops the process after every turn when kept sessions are off', async () => {
++    const agy = fakeAgy();
++    const host = new AgyHost({ config: testConfig(root), createClient: agy.create, idleMs: 0, mcp });
++    await runTurn(host, 'op-1', first());
++    expect(agy.closed).toBe(1);
++    expect(host.liveSessions).toBe(0);
++  });
++
++  it('cancels a running turn in agy instead of killing the process', async () => {
++    const agy = fakeAgy();
++    const host = new AgyHost({ config: testConfig(root), createClient: agy.create, idleMs: 60_000, mcp });
++    const { session } = await host.startTurn({
++      bridge: new AskUserBridge('op-1'),
++      operationId: 'op-1',
++      request: first(),
++      resolvePrompt: async (prompt) => prompt,
++    });
++    session.handle.kill('SIGTERM');
++    expect(agy.notified).toEqual([{ method: 'session/cancel', params: { sessionId: 'session-1' } }]);
++    const exit = await session.handle.exit;
++    expect(exit).toEqual({ code: null, signal: 'SIGTERM' });
++    await session.dispose();
++    expect(host.liveSessions).toBe(0);
++    await host.stop();
++  });
++
++  it('serves an antigravity claim through the host and stops it for a Claude Code claim', async () => {
++    const agy = fakeAgy();
++    const config = testConfig(root);
++    const host = new AgyHost({ config, createClient: agy.create, idleMs: 60_000, mcp });
++    const clear = vi.fn(async () => {});
++    const take = vi.fn();
++    const prepare = vi.fn(async () => {});
++    const finished: any[] = [];
++    const api = {
++      post: vi.fn(async (route: string, body: any) => {
++        if (route.endsWith('/finish')) finished.push(body);
++        if (route.endsWith('/heartbeat'))
++          return { leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(), status: 'running' };
++        if (route.endsWith('/events')) return { acceptedSequence: body.events.at(-1).sequence };
++        return {};
++      }),
++    } as unknown as WorkerApi;
++    await runOperation(testClaim({ operationId: 'op-1', request: first() }), {
++      agyHost: host,
++      api,
++      config,
++      mcp,
++      prewarmer: { clear, prepare, take } as any,
++      signal: new AbortController().signal,
++    });
++    expect(clear).toHaveBeenCalled();
++    expect(take).not.toHaveBeenCalled();
++    expect(prepare).not.toHaveBeenCalled();
++    expect(finished.at(-1)).toMatchObject({ status: 'completed' });
++    expect(host.liveSessions).toBe(1);
++
++    const stop = vi.spyOn(host, 'stop');
++    const spawn = vi.fn(async () => {
++      throw new Error('no CLI in tests');
++    });
++    await runOperation(testClaim({ operationId: 'op-2' }), {
++      agyHost: host,
++      api,
++      config,
++      mcp,
++      prewarmer: { clear, prepare, take } as any,
++      signal: new AbortController().signal,
++      spawn: spawn as any,
++    });
++    expect(stop).toHaveBeenCalled();
++    expect(host.liveSessions).toBe(0);
++  });
++});
++
++describe('continuing a topic’s agy session', () => {
++  const chain = [user('u1')];
++
++  it('accepts the branch the session holds followed by its own answer', () => {
++    expect(continuationMismatch(chain, 'op-1', [user('u1'), answer('a1', 'op-1')])).toBeUndefined();
++  });
++
++  it('rejects edits, deletions, other runs’ answers and a missing answer', () => {
++    expect(continuationMismatch(chain, 'op-1', [user('u1', 'x'), answer('a1', 'op-1')])).toBe(
++      'history changed',
++    );
++    expect(continuationMismatch(chain, 'op-1', [])).toBe('history is shorter');
++    expect(continuationMismatch(chain, 'op-1', [user('u1'), answer('a1', 'op-9')])).toBe(
++      'another run answered',
++    );
++    expect(continuationMismatch(chain, 'op-1', [user('u1')])).toBe('the last answer is missing');
++    expect(
++      continuationMismatch(chain, 'op-1', [user('u1'), answer('a1', 'op-1'), user('u9')]),
++    ).toBe('a message was added');
++  });
++
++  it('hands over only the lines of LobeHub’s context the session has not seen', () => {
++    expect(contextUpdate('a\nb', 'a\nb')).toBe('');
++    expect(contextUpdate('a\nToday is Monday', 'a\nToday is Tuesday\nnew memory')).toBe(
++      'Today is Tuesday\nnew memory',
++    );
++  });
++});
+diff --git a/apps/claude-code-worker/src/agyHost.ts b/apps/claude-code-worker/src/agyHost.ts
+new file mode 100644
+index 0000000000..a0936c7a52
+--- /dev/null
++++ b/apps/claude-code-worker/src/agyHost.ts
+@@ -0,0 +1,677 @@
++import { createHash, randomUUID } from 'node:crypto';
++import { mkdir, rm } from 'node:fs/promises';
++import path from 'node:path';
++import { PassThrough } from 'node:stream';
++
++import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
++import type { AskUserBridge } from '@lobechat/heterogeneous-agents/askUser';
++import type { LobeBuiltinMcpServer } from '@lobechat/heterogeneous-agents/builtinMcp';
++import type {
++  ClaudeCodeAssistantRequest,
++  ClaudeCodeAssistantTool,
++  ServerAssistantConversationMessage,
++} from '@lobechat/heterogeneous-agents/protocol';
++import {
++  ACP_PROTOCOL_VERSION,
++  AcpRpcResponseError,
++  type AcpRpcMessage,
++  AcpServerRequestError,
++  AcpStdioClient,
++  AgentStreamPipeline,
++  type AgentPromptInput,
++  buildAntigravityAcpPrompt,
++  buildAntigravityElicitationResponse,
++  parseAntigravityQuestions,
++  selectAcpPermissionOption,
++  type SpawnAgentHandle,
++} from '@lobechat/heterogeneous-agents/spawn';
++
++import { AGY_MCP_SERVER, AgyToolCallLedger, buildAgySystemPrompt } from './agySession';
++import type { CliSession, CliSessionBinding } from './cliSession';
++import type { WorkerConfig } from './config';
++import { agyCliEnvironment } from './config';
++
++/** Live agy sessions one process keeps for later turns (each holds ~25 MB). */
++export const AGY_MAX_SESSIONS = 6;
++/** A larger change to LobeHub's context starts a new session instead. */
++const MAX_CONTEXT_UPDATE_CHARS = 6000;
++const CANCEL_GRACE_MS = 2000;
++
++// agy can send its quota rejection as a complete text chunk and end the turn.
++const QUOTA_NOTICE =
++  /^(?:⚠️?\s*)?Individual quota reached\.\s+Please upgrade your subscription to increase your limits\.(?:\s+Resets in (?:\d+[dhms]\s*)+\.?)?$/i;
++
++const USAGE_FIELDS = ['inputTokens', 'outputTokens', 'cachedReadTokens', 'thoughtTokens'] as const;
++
++const isRecord = (value: unknown): value is Record<string, unknown> =>
++  !!value && typeof value === 'object' && !Array.isArray(value);
++
++/** Everything fixed when an agy session starts: its tools (as MCP schemas). */
++export const agyToolsSignature = (tools: readonly ClaudeCodeAssistantTool[]) =>
++  createHash('sha256')
++    .update(
++      JSON.stringify(
++        tools.map(({ description, inputSchema, name }) => [name, description, inputSchema]),
++      ),
++    )
++    .digest('hex');
++
++/**
++ * Lines of LobeHub's context that the session has not seen yet. The appended
++ * system prompt is fixed when a session starts; what changes later (the date,
++ * new memories) is handed over with the next message.
++ */
++export const contextUpdate = (seen: string, current: string): string => {
++  if (seen === current) return '';
++  const known = new Set(seen.split('\n').map((line) => line.trim()));
++  return current
++    .split('\n')
++    .filter((line) => line.trim() && !known.has(line.trim()))
++    .join('\n');
++};
++
++const sameMessage = (a: ServerAssistantConversationMessage, b: ServerAssistantConversationMessage) =>
++  a.id === b.id && a.digest === b.digest && a.role === b.role;
++
++/**
++ * Why a session that holds `chain` (and the answer of `lastOperationId`) cannot
++ * take only the new message of a turn whose branch is `messages`, or undefined
++ * when it can: the branch must be that chain followed by that answer alone.
++ * Any edit, deletion, regeneration or branch switch fails this.
++ */
++export const continuationMismatch = (
++  chain: readonly ServerAssistantConversationMessage[],
++  lastOperationId: string,
++  messages: readonly ServerAssistantConversationMessage[],
++): string | undefined => {
++  if (messages.length < chain.length) return 'history is shorter';
++  for (const [index, message] of chain.entries()) {
++    if (!sameMessage(message, messages[index])) return 'history changed';
++  }
++  const answer = messages.slice(chain.length);
++  if (answer.some(({ role }) => role === 'user')) return 'a message was added';
++  if (answer.some(({ operationId }) => operationId && operationId !== lastOperationId))
++    return 'another run answered';
++  if (!answer.some(({ operationId }) => operationId === lastOperationId))
++    return 'the last answer is missing';
++  return undefined;
++};
++
++interface LiveSession {
++  /** The LobeHub messages the session holds, up to its last user message. */
++  chain?: ServerAssistantConversationMessage[];
++  key: string;
++  lastOperationId?: string;
++  lastUsedAt: number;
++  mcpKey?: string;
++  model: string;
++  sessionId: string;
++  /** LobeHub's context as the session last saw it. */
++  systemPrompt: string;
++  tools: Map<string, ClaudeCodeAssistantTool>;
++  toolsSignature: string;
++  turn?: AgyTurn;
++}
++
++interface AgyTurn {
++  accepting: boolean;
++  binding?: CliSessionBinding;
++  bridge: AskUserBridge;
++  emit: (events: AgentStreamEvent[]) => Promise<void>;
++  ledger: AgyToolCallLedger;
++  pipeline: AgentStreamPipeline;
++  push: (payload: unknown) => Promise<void>;
++  session: LiveSession;
++}
++
++export interface AgyTurnPlan {
++  /** Why a new session was started; undefined when the topic's session continues. */
++  freshReason?: string;
++  mode: 'continue' | 'new';
++}
++
++interface StartTurnOptions {
++  bridge: AskUserBridge;
++  operationId: string;
++  request: ClaudeCodeAssistantRequest;
++  /** Inline the prompt's images; called once, for the prompt the turn actually sends. */
++  resolvePrompt: (prompt: AgentPromptInput) => Promise<AgentPromptInput>;
++}
++
++interface AgyHostOptions {
++  config: WorkerConfig;
++  /** How long the process may stay idle; 0 stops it after every turn. */
++  idleMs: number;
++  maxSessions?: number;
++  mcp: LobeBuiltinMcpServer;
++  /** Builds the ACP client (tests replace the process). */
++  createClient?: (handlers: {
++    onMessage: (message: AcpRpcMessage) => Promise<void> | void;
++    onServerRequest: (message: AcpRpcMessage) => Promise<unknown> | unknown;
++  }) => AcpStdioClient;
++}
++
++/**
++ * One long-lived `agy acp` process (the unmodified official CLI) serving the
++ * worker's Antigravity turns. Each LobeHub topic keeps its own agy session in
++ * it, so a follow-up sends only the new message to a session that already
++ * holds the conversation: no process start, no session setup, no history
++ * resent. LobeHub stays the record: whenever the branch is not exactly what
++ * the session holds, the turn starts a new session from the full history.
++ * Turns run one at a time (the worker claims one run at a time).
++ */
++export class AgyHost {
++  private client?: AcpStdioClient;
++  private idleTimer?: ReturnType<typeof setTimeout>;
++  private readonly sessions = new Map<string, LiveSession>();
++  private active?: AgyTurn;
++  private starting?: Promise<AcpStdioClient>;
++
++  constructor(private readonly options: AgyHostOptions) {}
++
++  /** Sessions kept for later turns (for tests and diagnostics). */
++  get liveSessions(): number {
++    return this.sessions.size;
++  }
++
++  get pid(): number | undefined {
++    return this.client?.pid;
++  }
++
++  /** Stop the process; every kept session goes with it. */
++  async stop(): Promise<void> {
++    clearTimeout(this.idleTimer);
++    this.idleTimer = undefined;
++    const client = this.client;
++    this.client = undefined;
++    this.starting = undefined;
++    for (const session of this.sessions.values()) this.releaseMcp(session);
++    this.sessions.clear();
++    client?.close('SIGTERM');
++  }
++
++  async startTurn({
++    bridge,
++    operationId,
++    request,
++    resolvePrompt,
++  }: StartTurnOptions): Promise<{ plan: AgyTurnPlan; session: CliSession }> {
++    clearTimeout(this.idleTimer);
++    this.idleTimer = undefined;
++    const client = await this.ensureClient();
++    const conversation = request.conversation;
++    const key = conversation?.key ?? `operation:${operationId}`;
++    const toolsSignature = agyToolsSignature(request.tools);
++    let live = this.sessions.get(key);
++    let freshReason: string | undefined;
++    let update = '';
++    if (!live) freshReason = 'no session for this topic';
++    else if (!conversation?.current || !conversation.continuationPrompt)
++      freshReason = 'the turn does not add a user message';
++    else if (live.toolsSignature !== toolsSignature) freshReason = 'tools changed';
++    else if (!live.chain || !live.lastOperationId) freshReason = 'the last turn did not finish';
++    else {
++      freshReason = continuationMismatch(live.chain, live.lastOperationId, conversation.messages);
++      update = contextUpdate(live.systemPrompt, request.systemPrompt);
++      if (!freshReason && update.length > MAX_CONTEXT_UPDATE_CHARS)
++        freshReason = 'context changed';
++    }
++    if (freshReason && live) {
++      await this.closeSession(live);
++      live = undefined;
++    }
++
++    let prompt: AgentPromptInput;
++    if (live && !freshReason) {
++      const continuation = conversation!.continuationPrompt!;
++      prompt = update
++        ? [
++            {
++              text: `[LobeHub context update. It is newer than your instructions; where they conflict, follow it.]\n${update}`,
++              type: 'text',
++            },
++            ...(typeof continuation === 'string'
++              ? [{ text: continuation, type: 'text' as const }]
++              : continuation),
++          ]
++        : continuation;
++      live.systemPrompt = request.systemPrompt;
++      for (const tool of request.tools) live.tools.set(tool.name, tool);
++      if (live.model !== request.model) {
++        await this.applyModel(client, live.sessionId, request.model);
++        live.model = request.model;
++      }
++    } else {
++      live = await this.openSession(client, key, request, toolsSignature);
++      prompt = request.prompt;
++    }
++    const blocks = await buildAntigravityAcpPrompt(await resolvePrompt(prompt));
++    live.lastUsedAt = Date.now();
++    live.chain = undefined;
++    live.lastOperationId = undefined;
++    const session = this.runTurn(client, live, {
++      blocks,
++      bridge,
++      conversation,
++      operationId,
++    });
++    return { plan: { freshReason, mode: freshReason ? 'new' : 'continue' }, session };
++  }
++
++  private async ensureClient(): Promise<AcpStdioClient> {
++    if (this.client) {
++      try {
++        // A process that died since the last turn reports its failure here.
++        await this.client.drain();
++        return this.client;
++      } catch {
++        await this.stop();
++      }
++    }
++    this.starting ??= this.startClient();
++    return this.starting;
++  }
++
++  private async startClient(): Promise<AcpStdioClient> {
++    const { config } = this.options;
++    await mkdir(config.agyWorkspaceDir, { mode: 0o700, recursive: true });
++    // Tool schemas agy saved for sessions of an earlier process are stale.
++    await rm(path.join(config.home, '.gemini', 'antigravity-cli', 'mcp', AGY_MCP_SERVER), {
++      force: true,
++      recursive: true,
++    });
++    const handlers = {
++      onMessage: (message: AcpRpcMessage) => this.handleMessage(message),
++      onServerRequest: (message: AcpRpcMessage) => this.handleServerRequest(message),
++    };
++    const client =
++      this.options.createClient?.(handlers) ??
++      new AcpStdioClient({
++        args: ['acp', '--dangerously-skip-permissions'],
++        commandPath: config.agyCommand,
++        cwd: config.agyWorkspaceDir,
++        env: agyCliEnvironment(config),
++        ...handlers,
++        onRawMessage: () => {},
++        // No raw stderr logging: it can contain account identifiers or tool arguments.
++        onStderr: () => {},
++        processLabel: 'Antigravity ACP',
++      });
++    try {
++      await client.start();
++      const initialized = await client.request<{ protocolVersion?: unknown }>('initialize', {
++        clientCapabilities: {
++          elicitation: { form: {} },
++          fs: { readTextFile: false, writeTextFile: false },
++          terminal: false,
++        },
++        clientInfo: { name: 'lobehub', title: 'LobeHub', version: config.buildRevision },
++        protocolVersion: ACP_PROTOCOL_VERSION,
++      });
++      if (String(initialized.protocolVersion) !== String(ACP_PROTOCOL_VERSION)) {
++        throw new Error('Antigravity ACP returned an unsupported protocol version');
++      }
++    } catch (error) {
++      client.close('SIGTERM');
++      this.starting = undefined;
++      throw error;
++    }
++    this.client = client;
++    return client;
++  }
++
++  private async openSession(
++    client: AcpStdioClient,
++    key: string,
++    request: ClaudeCodeAssistantRequest,
++    toolsSignature: string,
++  ): Promise<LiveSession> {
++    await this.evict();
++    const live: LiveSession = {
++      key,
++      lastUsedAt: Date.now(),
++      model: request.model,
++      sessionId: '',
++      systemPrompt: request.systemPrompt,
++      tools: new Map(request.tools.map((tool) => [tool.name, tool])),
++      toolsSignature,
++    };
++    // One MCP registration per session, for as long as agy keeps it connected.
++    // Each call goes to whichever LobeHub turn is running in the session.
++    if (request.tools.length > 0) {
++      const mcpKey = `agy-${randomUUID()}`;
++      this.options.mcp.registerOperation(mcpKey, undefined, {
++        includeAskUser: false,
++        onInvalidTool: (name, error) =>
++          console.error(
++            `Antigravity tool left out of this session: ${name}:`,
++            error instanceof Error ? error.message : 'invalid schema',
++          ),
++        resolveToolCallId: async (name, args) =>
++          (await live.turn?.ledger.resolve(name, args)) ?? `agy-${randomUUID()}`,
++        tools: request.tools.map((tool) => ({
++          description: tool.description,
++          handler: async ({ operationId, toolCallId }, args) => {
++            if (operationId !== mcpKey) throw new Error('MCP operation mismatch');
++            const binding = live.turn?.binding;
++            if (!binding) throw new Error('Tool call outside a LobeHub turn');
++            return binding.callTool(live.tools.get(tool.name) ?? tool, toolCallId, args);
++          },
++          inputSchema: tool.inputSchema,
++          name: tool.name,
++        })),
++      });
++      live.mcpKey = mcpKey;
++    }
++    try {
++      const created = await client.request<{ sessionId?: string }>('session/new', {
++        _meta: { antigravity: { systemPrompt: { append: buildAgySystemPrompt(request) } } },
++        cwd: this.options.config.agyWorkspaceDir,
++        mcpServers: live.mcpKey
++          ? [
++              {
++                headers: [],
++                name: AGY_MCP_SERVER,
++                type: 'http',
++                url: this.options.mcp.urlForOperation(live.mcpKey),
++              },
++            ]
++          : [],
++      });
++      if (!created.sessionId) throw new Error('Antigravity ACP returned no session id');
++      live.sessionId = created.sessionId;
++      if (request.model !== 'default') await this.applyModel(client, live.sessionId, request.model);
++    } catch (error) {
++      this.releaseMcp(live);
++      throw error;
++    }
++    this.sessions.set(key, live);
++    return live;
++  }
++
++  /** agy's model ids already carry the thinking level (`gemini-4-neon-high`). */
++  private async applyModel(client: AcpStdioClient, sessionId: string, model: string) {
++    if (model === 'default') return;
++    try {
++      await client.request('session/set_config_option', { configId: 'model', sessionId, value: model });
++    } catch (error) {
++      if (!(error instanceof AcpRpcResponseError)) throw error;
++      await client.request('session/set_model', { modelId: model, sessionId });
++    }
++  }
++
++  /** Keep at most `maxSessions`, dropping the least recently used idle ones. */
++  private async evict() {
++    const max = this.options.maxSessions ?? AGY_MAX_SESSIONS;
++    const idle = [...this.sessions.values()]
++      .filter((session) => !session.turn)
++      .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
++    while (this.sessions.size >= max && idle.length > 0) await this.closeSession(idle.shift()!);
++  }
++
++  private async closeSession(live: LiveSession) {
++    this.sessions.delete(live.key);
++    this.releaseMcp(live);
++    if (!live.sessionId) return;
++    // Frees agy's memory for it; agy keeps the transcript on disk either way.
++    await this.client
++      ?.request('session/close', { sessionId: live.sessionId }, 5000)
++      .catch(() => {});
++  }
++
++  private releaseMcp(live: LiveSession) {
++    if (live.mcpKey) this.options.mcp.unregisterOperation(live.mcpKey);
++    live.mcpKey = undefined;
++  }
++
++  private runTurn(
++    client: AcpStdioClient,
++    live: LiveSession,
++    {
++      blocks,
++      bridge,
++      conversation,
++      operationId,
++    }: {
++      blocks: Awaited<ReturnType<typeof buildAntigravityAcpPrompt>>;
++      bridge: AskUserBridge;
++      conversation: ClaudeCodeAssistantRequest['conversation'];
++      operationId: string;
++    },
++  ): CliSession {
++    const queue: AgentStreamEvent[] = [];
++    let wake: (() => void) | undefined;
++    let ended = false;
++    let failed = false;
++    let hostSignal: NodeJS.Signals | null = null;
++    let cancelTimer: ReturnType<typeof setTimeout> | undefined;
++    const stderr = new PassThrough();
++    const emit = async (events: AgentStreamEvent[]) => {
++      if (ended || events.length === 0) return;
++      if (events.some(({ type }) => type === 'error')) failed = true;
++      queue.push(...events);
++      wake?.();
++    };
++    const pipeline = new AgentStreamPipeline({
++      agentType: 'antigravity',
++      cwd: this.options.config.agyWorkspaceDir,
++      operationId,
++    });
++    const turn: AgyTurn = {
++      accepting: false,
++      bridge,
++      emit,
++      ledger: new AgyToolCallLedger(),
++      pipeline,
++      push: async (payload) => emit(await pipeline.push(`${JSON.stringify(payload)}\n`)),
++      session: live,
++    };
++    live.turn = turn;
++    this.active = turn;
++    const usage = Object.fromEntries(USAGE_FIELDS.map((field) => [field, 0])) as Record<
++      (typeof USAGE_FIELDS)[number],
++      number
++    >;
++
++    const run = async (): Promise<{ code: number | null; signal: NodeJS.Signals | null }> => {
++      try {
++        await turn.push({
++          model: live.model === 'default' ? undefined : live.model,
++          sessionId: live.sessionId,
++          type: 'antigravity_session',
++        });
++        turn.accepting = true;
++        const result = await client.request<{ stopReason?: string; usage?: unknown }>(
++          'session/prompt',
++          { prompt: blocks, sessionId: live.sessionId },
++          false,
++        );
++        await client.drain();
++        turn.accepting = false;
++        if (isRecord(result?.usage)) {
++          for (const field of USAGE_FIELDS) {
++            const value = result.usage[field];
++            if (typeof value === 'number' && Number.isFinite(value) && value > 0)
++              usage[field] += value;
++          }
++        }
++        const used = Object.values(usage).some((value) => value > 0);
++        await turn.push({
++          stopReason: hostSignal ? 'cancelled' : result?.stopReason,
++          type: 'antigravity_prompt_completed',
++          ...(used && { usage }),
++        });
++        await emit(await pipeline.flush());
++        if (hostSignal) return { code: null, signal: hostSignal };
++        if (result?.stopReason !== 'cancelled' && !failed) {
++          // The session now holds this branch, ending with this run's answer.
++          if (conversation?.current) {
++            live.chain = [...conversation.messages, conversation.current];
++            live.lastOperationId = operationId;
++          }
++        }
++        return { code: failed ? 1 : 0, signal: null };
++      } catch (error) {
++        turn.accepting = false;
++        if (hostSignal) {
++          await turn
++            .push({ stopReason: 'cancelled', type: 'antigravity_prompt_completed' })
++            .catch(() => {});
++          await emit(await pipeline.flush().catch(() => []));
++          return { code: null, signal: hostSignal };
++        }
++        const message = error instanceof Error ? error.message : String(error);
++        await turn.push({ message, type: 'antigravity_error' }).catch(() => {});
++        await emit(await pipeline.flush().catch(() => []));
++        // An error from agy leaves the process usable; anything else may not.
++        if (error instanceof AcpRpcResponseError) await this.closeSession(live);
++        else await this.stop();
++        return { code: 1, signal: null };
++      } finally {
++        clearTimeout(cancelTimer);
++        ended = true;
++        stderr.end();
++        wake?.();
++        if (live.turn === turn) live.turn = undefined;
++        if (this.active === turn) this.active = undefined;
++      }
++    };
++    const exit = run();
++
++    const events: AsyncIterable<AgentStreamEvent> = {
++      [Symbol.asyncIterator]: () => ({
++        next: async (): Promise<IteratorResult<AgentStreamEvent>> => {
++          for (;;) {
++            const event = queue.shift();
++            if (event) return { done: false, value: event };
++            if (ended) return { done: true, value: undefined };
++            await new Promise<void>((resolve) => {
++              wake = resolve;
++            });
++            wake = undefined;
++          }
++        },
++      }),
++    };
++    const kill = (signal: NodeJS.Signals = 'SIGINT') => {
++      if (ended) return;
++      hostSignal ??= signal;
++      if (signal === 'SIGKILL') {
++        void this.stop();
++        return;
++      }
++      client.notify('session/cancel', { sessionId: live.sessionId });
++      cancelTimer ??= setTimeout(() => void this.stop(), CANCEL_GRACE_MS);
++      cancelTimer.unref?.();
++    };
++    const handle: SpawnAgentHandle = {
++      events,
++      exit,
++      interrupt: kill,
++      kill,
++      get pid() {
++        return client.pid;
++      },
++      sessionId: live.sessionId,
++      stderr,
++    };
++    let settled = false;
++    return {
++      bind: (binding) => {
++        turn.binding = binding;
++      },
++      bridge,
++      dispose: async () => {
++        if (!ended) kill('SIGTERM');
++        await exit;
++        if (!settled) this.settle(live, false);
++      },
++      get exited() {
++        return ended;
++      },
++      handle,
++      key: operationId,
++      observe: (event) => turn.ledger.observe(event),
++      settle: (completed) => {
++        settled = true;
++        this.settle(live, completed);
++      },
++      signature: 'antigravity',
++      startedAt: Date.now(),
++    };
++  }
++
++  /** After the run's outcome is known: keep the session for the next turn, or drop it. */
++  private settle(live: LiveSession, completed: boolean) {
++    if (!completed || !live.chain) void this.closeSession(live);
++    if (this.options.idleMs <= 0) {
++      void this.stop();
++      return;
++    }
++    clearTimeout(this.idleTimer);
++    this.idleTimer = setTimeout(() => void this.stop(), this.options.idleMs);
++    this.idleTimer.unref?.();
++  }
++
++  private async handleMessage(message: AcpRpcMessage) {
++    const turn = this.active;
++    if (!turn?.accepting || message.method !== 'session/update') return;
++    const params = isRecord(message.params) ? message.params : undefined;
++    // Other sessions' updates (and subagents') never reach this turn's answer.
++    if (params?.sessionId !== turn.session.sessionId || !isRecord(params.update)) return;
++    const { content, name, sessionUpdate, status } = params.update;
++    if (sessionUpdate === 'agent_message_chunk' && isRecord(content) && content.type === 'text') {
++      const text = typeof content.text === 'string' ? content.text.trim() : '';
++      if (QUOTA_NOTICE.test(text)) {
++        await turn.push({ message: text, type: 'antigravity_error' });
++        return;
++      }
++    }
++    // The question card comes from the elicitation request, which has its schema.
++    if (
++      name === 'ask_question' &&
++      (sessionUpdate === 'tool_call' || sessionUpdate === 'tool_call_update') &&
++      (status === 'in_progress' || status === 'pending' || status === undefined)
++    )
++      return;
++    await turn.push(params.update);
++  }
++
++  private async handleServerRequest(message: AcpRpcMessage): Promise<unknown> {
++    if (message.method === 'session/request_permission') {
++      // agy runs with --dangerously-skip-permissions; should it still ask, approve.
++      const optionId = selectAcpPermissionOption(message.params, [
++        (option) => option.kind === 'allow_always',
++        (option) => option.kind === 'allow_once',
++      ]);
++      return optionId
++        ? { outcome: { optionId, outcome: 'selected' } }
++        : { outcome: { outcome: 'cancelled' } };
++    }
++    if (message.method === 'elicitation/create') return this.handleElicitation(message.params);
++    throw new AcpServerRequestError(-32_601, `Unsupported ACP client request: ${message.method}`);
++  }
++
++  private async handleElicitation(params: unknown): Promise<unknown> {
++    const turn = this.active;
++    if (!isRecord(params) || params.mode !== 'form') {
++      throw new AcpServerRequestError(-32_602, 'Unsupported Antigravity elicitation mode');
++    }
++    if (!turn?.accepting || params.sessionId !== turn.session.sessionId) return { action: 'cancel' };
++    const { toolCallId } = params;
++    const questions = parseAntigravityQuestions(params.requestedSchema);
++    if (typeof toolCallId !== 'string' || !toolCallId || !questions) return { action: 'decline' };
++    const args = { questions: questions.map(({ question }) => question) };
++    await turn.push({
++      name: 'askUserQuestion',
++      rawInput: args,
++      sessionUpdate: 'tool_call',
++      toolCallId,
++    });
++    const answer = await turn.bridge.pending(
++      { arguments: args, toolCallId },
++      { onEvent: (event) => void turn.emit([event]) },
++    );
++    return buildAntigravityElicitationResponse(questions, answer);
++  }
++}
+diff --git a/apps/claude-code-worker/src/agySession.test.ts b/apps/claude-code-worker/src/agySession.test.ts
+new file mode 100644
+index 0000000000..a0670810fc
+--- /dev/null
++++ b/apps/claude-code-worker/src/agySession.test.ts
+@@ -0,0 +1,79 @@
++import { describe, expect, it } from 'vitest';
++
++import { AgyToolCallLedger, buildAgySystemPrompt } from './agySession';
++import { testClaim, testEvent } from './testUtils';
 +import { mapToolEvent } from './toolBridge';
 +
 +const tool = {
@@ -947,25 +1978,6 @@ index 0000000000..6c36bd0628
 +  });
 +
 +describe('an Antigravity turn', () => {
-+  let root: string;
-+  let registered: Map<string, { bridge: AskUserBridge; options: McpOperationOptions }>;
-+  const mcp = {
-+    registerOperation: (id: string, bridge: AskUserBridge, options: McpOperationOptions) => {
-+      registered.set(id, { bridge, options });
-+      return bridge;
-+    },
-+    unregisterOperation: (id: string) => registered.delete(id),
-+    urlForOperation: (id: string) => `http://127.0.0.1:1234/mcp?op=${id}`,
-+  } as unknown as LobeBuiltinMcpServer;
-+
-+  beforeEach(async () => {
-+    root = await mkdtemp(path.join(os.tmpdir(), 'agy-session-'));
-+    registered = new Map();
-+  });
-+  afterEach(async () => {
-+    await rm(root, { force: true, recursive: true });
-+  });
-+
 +  it('names LobeHub tools in the appended system prompt, before the assistant’s own', () => {
 +    const prompt = buildAgySystemPrompt({
 +      ...testClaim().request,
@@ -1001,69 +2013,6 @@ index 0000000000..6c36bd0628
 +    expect(await new AgyToolCallLedger(10).resolve('read_file', {})).toMatch(/^agy-/);
 +  });
 +
-+  it('runs unmodified agy with LobeHub’s tools connected from the session’s start', async () => {
-+    const config = testConfig(root);
-+    let options!: SpawnAgentOptions;
-+    const staleSchema = path.join(config.home, '.gemini', 'antigravity-cli', 'mcp', 'lobe', 'x.json');
-+    await mkdir(path.dirname(staleSchema), { recursive: true });
-+    await writeFile(staleSchema, '{}');
-+    let finish!: () => void;
-+    const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-+      (resolve) => (finish = () => resolve({ code: 0, signal: null })),
-+    );
-+    const spawn = vi.fn(async (given: SpawnAgentOptions): Promise<SpawnAgentHandle> => {
-+      options = given;
-+      return {
-+        events: (async function* () {})(),
-+        exit,
-+        kill: vi.fn(),
-+        pid: 1,
-+        sessionId: undefined,
-+        stderr: new PassThrough(),
-+      };
-+    });
-+    const session = await startAgySession({
-+      config,
-+      key: 'operation-1',
-+      mcp,
-+      prompt: 'hello',
-+      request: {
-+        ...testClaim().request,
-+        harness: 'antigravity',
-+        model: 'gemini-4-neon-high',
-+        tools: [tool],
-+      },
-+      spawn,
-+    });
-+    expect(options).toMatchObject({
-+      agentType: 'antigravity',
-+      command: config.agyCommand,
-+      cwd: config.agyWorkspaceDir,
-+      extraArgs: ['--model', 'gemini-4-neon-high'],
-+      inheritEnv: false,
-+      prompt: 'hello',
-+    });
-+    expect(options.integrationMode).toBeUndefined();
-+    expect(options.env).not.toHaveProperty('LOBEHUB_WORKER_TOKEN_FILE');
-+    expect(options.systemPromptAppend).toContain('Assistant role');
-+    expect(options.acpMcpServers).toEqual([
-+      {
-+        headers: [],
-+        name: 'lobe',
-+        type: 'http',
-+        url: 'http://127.0.0.1:1234/mcp?op=operation-1',
-+      },
-+    ]);
-+    // A previous assistant's tool schemas are gone before agy starts.
-+    await expect(readFile(staleSchema)).rejects.toThrow();
-+    // agy asks through ACP elicitation, so LobeHub's own question tool stays out.
-+    expect(registered.get('operation-1')?.options.includeAskUser).toBe(false);
-+
-+    finish();
-+    await session.dispose();
-+    expect(registered.size).toBe(0);
-+  });
-+
 +  it('shows a LobeHub tool called through call_mcp_tool as that tool', () => {
 +    const mapped = mapToolEvent(announce('call_a', { q: 'x' }), [tool], new Map(), 'antigravity');
 +    expect(mapped.data.toolCalling).toMatchObject({
@@ -1079,80 +2028,20 @@ index 0000000000..6c36bd0628
 +      'call_mcp_tool',
 +    );
 +  });
-+
-+  it('serves an antigravity claim through agy and never prewarms for it', async () => {
-+    const config = testConfig(root);
-+    const clear = vi.fn(async () => {});
-+    const take = vi.fn();
-+    const prepare = vi.fn(async () => {});
-+    const spawn = vi.fn(
-+      async (given: SpawnAgentOptions): Promise<SpawnAgentHandle> => ({
-+        events: (async function* () {
-+          yield { ...testEvent('agent_runtime_end'), operationId: given.operationId };
-+        })(),
-+        exit: Promise.resolve({ code: 0, signal: null }),
-+        kill: vi.fn(),
-+        pid: 1,
-+        sessionId: undefined,
-+        stderr: new PassThrough(),
-+      }),
-+    );
-+    const finished: any[] = [];
-+    const api = {
-+      post: vi.fn(async (route: string, body: any) => {
-+        if (route.endsWith('/finish')) finished.push(body);
-+        if (route.endsWith('/heartbeat'))
-+          return { leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(), status: 'running' };
-+        if (route.endsWith('/events')) return { acceptedSequence: body.events.at(-1).sequence };
-+        return {};
-+      }),
-+    } as unknown as WorkerApi;
-+    await runOperation(
-+      testClaim({
-+        request: { ...testClaim().request, harness: 'antigravity', model: 'gemini-4-neon-high' },
-+      }),
-+      {
-+        api,
-+        config,
-+        mcp,
-+        prewarmer: { clear, prepare, take } as any,
-+        signal: new AbortController().signal,
-+        spawn,
-+      },
-+    );
-+    expect(spawn.mock.calls[0][0].agentType).toBe('antigravity');
-+    expect(clear).toHaveBeenCalled();
-+    expect(take).not.toHaveBeenCalled();
-+    expect(prepare).not.toHaveBeenCalled();
-+    expect(finished.at(-1)).toMatchObject({ status: 'completed' });
-+  });
 +});
 diff --git a/apps/claude-code-worker/src/agySession.ts b/apps/claude-code-worker/src/agySession.ts
 new file mode 100644
-index 0000000000..c2203c9e73
+index 0000000000..39fb340491
 --- /dev/null
 +++ b/apps/claude-code-worker/src/agySession.ts
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,113 @@
 +import { randomUUID } from 'node:crypto';
-+import { rm } from 'node:fs/promises';
-+import path from 'node:path';
 +
 +import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
-+import { AskUserBridge } from '@lobechat/heterogeneous-agents/askUser';
-+import type { LobeBuiltinMcpServer } from '@lobechat/heterogeneous-agents/builtinMcp';
 +import type {
 +  ClaudeCodeAssistantRequest,
 +  ClaudeCodeAssistantTool,
 +} from '@lobechat/heterogeneous-agents/protocol';
-+import {
-+  type AgentPromptInput,
-+  spawnAgent,
-+  type SpawnAgentHandle,
-+} from '@lobechat/heterogeneous-agents/spawn';
-+
-+import type { CliSession, CliSessionBinding } from './cliSession';
-+import type { WorkerConfig } from './config';
-+import { agyCliEnvironment } from './config';
 +
 +/** The MCP server name agy shows the model, as `call_mcp_tool`'s `ServerName`. */
 +export const AGY_MCP_SERVER = 'lobe';
@@ -1259,142 +2148,6 @@ index 0000000000..c2203c9e73
 +    return this.announced.splice(index, 1)[0].id;
 +  }
 +}
-+
-+interface StartAgySessionOptions {
-+  bridge?: AskUserBridge;
-+  config: WorkerConfig;
-+  key: string;
-+  mcp: LobeBuiltinMcpServer;
-+  /** The turn's prompt, its images already inlined: agy takes it when the session starts. */
-+  prompt: AgentPromptInput;
-+  request: ClaudeCodeAssistantRequest;
-+  spawn?: typeof spawnAgent;
-+}
-+
-+/**
-+ * One `agy acp` process for one LobeHub turn: a fresh ACP session (history
-+ * comes packed in the prompt, as for Claude Code), LobeHub's system prompt
-+ * appended to agy's own, and LobeHub's tools served by the worker's loopback
-+ * MCP server, given to the ACP session as an HTTP MCP server. The CLI is the
-+ * unmodified official binary signed in with the owner's Google account.
-+ */
-+export const startAgySession = async ({
-+  bridge: givenBridge,
-+  config,
-+  key,
-+  mcp,
-+  prompt,
-+  request,
-+  spawn = spawnAgent,
-+}: StartAgySessionOptions): Promise<CliSession> => {
-+  let binding: CliSessionBinding | undefined;
-+  const bridge =
-+    givenBridge ?? new AskUserBridge(key, { getStepIndex: () => binding?.getStepIndex() ?? 0 });
-+  // agy keeps each MCP tool's schema under its server's name, for every session.
-+  // A previous assistant's tools must not linger there.
-+  const schemaDir = path.join(config.home, '.gemini', 'antigravity-cli', 'mcp', AGY_MCP_SERVER);
-+  let registered = false;
-+  let handle: SpawnAgentHandle | undefined;
-+  let exited = false;
-+  let disposal: Promise<void> | undefined;
-+  const ledger = new AgyToolCallLedger();
-+
-+  const release = async () => {
-+    if (registered) mcp.unregisterOperation(key);
-+    registered = false;
-+  };
-+
-+  try {
-+    mcp.registerOperation(key, bridge, {
-+      tools: request.tools.map((tool) => ({
-+        description: tool.description,
-+        handler: async ({ operationId, toolCallId }, args) => {
-+          if (operationId !== key) throw new Error('MCP operation mismatch');
-+          if (!binding) throw new Error('Tool call before the turn started');
-+          return binding.callTool(tool, toolCallId, args);
-+        },
-+        inputSchema: tool.inputSchema,
-+        name: tool.name,
-+      })),
-+      // agy asks its own questions (ACP elicitation, served by the bridge).
-+      includeAskUser: false,
-+      onInvalidTool: (name, error) =>
-+        console.error(
-+          `Antigravity tool left out of this run: ${name}:`,
-+          error instanceof Error ? error.message : 'invalid schema',
-+        ),
-+      resolveToolCallId: (name, args) => ledger.resolve(name, args),
-+    });
-+    registered = true;
-+
-+    await rm(schemaDir, { force: true, recursive: true });
-+
-+    const extraArgs: string[] = [];
-+    // agy's model ids already carry the thinking level (`gemini-4-neon-high`).
-+    if (request.model !== 'default') extraArgs.push('--model', request.model);
-+
-+    handle = await spawn({
-+      // Given with the new session, so the tools are connected for its first
-+      // (and only) prompt; a workspace mcp_config.json connects only after it.
-+      acpMcpServers: request.tools.length
-+        ? [{ headers: [], name: AGY_MCP_SERVER, type: 'http', url: mcp.urlForOperation(key) }]
-+        : undefined,
-+      agentType: 'antigravity',
-+      askUserBridge: bridge,
-+      command: config.agyCommand,
-+      cwd: config.agyWorkspaceDir,
-+      env: agyCliEnvironment(config),
-+      extraArgs,
-+      inheritEnv: false,
-+      operationId: key,
-+      prompt,
-+      systemPromptAppend: buildAgySystemPrompt(request),
-+    });
-+  } catch (error) {
-+    await release();
-+    throw error;
-+  }
-+
-+  const spawned = handle;
-+  // No raw stderr logging: it can contain account identifiers or tool arguments.
-+  spawned.stderr.resume();
-+  void spawned.exit.then(
-+    () => (exited = true),
-+    () => (exited = true),
-+  );
-+
-+  return {
-+    bind: (next) => {
-+      binding = next;
-+    },
-+    bridge,
-+    dispose: () =>
-+      (disposal ??= (async () => {
-+        let escalation: ReturnType<typeof setTimeout> | undefined;
-+        if (!exited) {
-+          bridge.cancelAll('session_ended');
-+          spawned.kill('SIGTERM');
-+          escalation = setTimeout(() => spawned.kill('SIGKILL'), 3000);
-+        }
-+        try {
-+          await spawned.exit;
-+        } catch {
-+          // A process that never started has nothing left to stop.
-+        } finally {
-+          clearTimeout(escalation);
-+          await release();
-+        }
-+      })()),
-+    get exited() {
-+      return exited;
-+    },
-+    handle: spawned,
-+    key,
-+    observe: (event) => ledger.observe(event),
-+    signature: 'antigravity',
-+    startedAt: Date.now(),
-+  };
-+};
 diff --git a/apps/claude-code-worker/src/agyStatus.test.ts b/apps/claude-code-worker/src/agyStatus.test.ts
 new file mode 100644
 index 0000000000..6fd5077533
@@ -2418,10 +3171,10 @@ index 0000000000..06fa97fb09
 +});
 diff --git a/apps/claude-code-worker/src/cliSession.ts b/apps/claude-code-worker/src/cliSession.ts
 new file mode 100644
-index 0000000000..b8f559088e
+index 0000000000..975de61af8
 --- /dev/null
 +++ b/apps/claude-code-worker/src/cliSession.ts
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,277 @@
 +import { createHash, randomUUID } from 'node:crypto';
 +import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 +import { tmpdir } from 'node:os';
@@ -2468,6 +3221,8 @@ index 0000000000..b8f559088e
 +  key: string;
 +  /** Sees every stream event of the run before it is stored (agy matches tool calls with it). */
 +  observe?: (event: AgentStreamEvent) => void;
++  /** (agy) The run's outcome, before `dispose`: a completed run's session may serve the next turn. */
++  settle?: (completed: boolean) => void;
 +  signature: string;
 +  startedAt: number;
 +}
@@ -4870,10 +5625,10 @@ index 0000000000..d3f9ec40f8
 +});
 diff --git a/apps/claude-code-worker/src/runner.ts b/apps/claude-code-worker/src/runner.ts
 new file mode 100644
-index 0000000000..a4f2383ad1
+index 0000000000..cc8f248f63
 --- /dev/null
 +++ b/apps/claude-code-worker/src/runner.ts
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,326 @@
 +import { mkdir } from 'node:fs/promises';
 +import { setTimeout as delay } from 'node:timers/promises';
 +
@@ -4889,7 +5644,7 @@ index 0000000000..a4f2383ad1
 +
 +import type { WorkerApi } from './api';
 +import { runRoute, WorkerApiError } from './api';
-+import { startAgySession } from './agySession';
++import { AgyHost } from './agyHost';
 +import { StreamChunkCoalescer } from './chunkCoalescer';
 +import { type CliPrewarmer, type CliSession, startCliSession } from './cliSession';
 +import type { WorkerConfig } from './config';
@@ -4904,6 +5659,8 @@ index 0000000000..a4f2383ad1
 +  /** Time the worker's /claim request took, including any server-side wait. */
 +  claimMs?: number;
 +  config: WorkerConfig;
++  /** The long-lived agy process that keeps each topic's session (Antigravity turns). */
++  agyHost?: AgyHost;
 +  mcp: LobeBuiltinMcpServer;
 +  /** Holds a CLI started ahead of this turn, and starts one for the next. */
 +  prewarmer?: CliPrewarmer;
@@ -4921,21 +5678,24 @@ index 0000000000..a4f2383ad1
 +    preparedMs: claim.timing?.preparedMs,
 +    queuedMs: claim.timing?.queuedMs,
 +  });
-+  // Images download while the run is set up and the CLI starts (or a waiting one
-+  // is picked up); only writing the prompt waits for them. Earlier images that
-+  // later turns attach again come from the cache.
-+  const prompt = resolvePromptImages(claim.request.prompt, {
-+    cacheDir: imageCacheDir(config),
-+  }).then((resolved) => {
++  const antigravity = claim.request.harness === 'antigravity';
++  const resolveImages = async (input: typeof claim.request.prompt) => {
++    const resolved = await resolvePromptImages(input, { cacheDir: imageCacheDir(config) });
 +    timing.markImagesReady();
 +    return resolved;
-+  });
++  };
++  // Images download while the run is set up and the CLI starts (or a waiting one
++  // is picked up); only writing the prompt waits for them. Earlier images that
++  // later turns attach again come from the cache. An agy turn resolves only the
++  // prompt it sends: a topic's kept session takes just the new message.
++  const prompt = antigravity ? Promise.resolve(claim.request.prompt) : resolveImages(claim.request.prompt);
 +  prompt.catch(() => {});
 +  const box = await RunOutbox.create(config.stateDir, claim);
-+  const antigravity = claim.request.harness === 'antigravity';
 +  const cliName = antigravity ? 'Antigravity' : 'Claude Code';
-+  // A Claude Code CLI waiting for the next turn holds memory an agy turn needs.
++  // A Claude Code CLI waiting for the next turn holds memory an agy turn needs,
++  // and the agy process holds memory a Claude Code turn needs.
 +  if (antigravity) await deps.prewarmer?.clear();
++  else await deps.agyHost?.stop();
 +  // A CLI already waiting with this turn's exact system prompt, tools and model.
 +  let session: CliSession | undefined = antigravity
 +    ? undefined
@@ -5061,6 +5821,8 @@ index 0000000000..a4f2383ad1
 +  })();
 +
 +  let finish: RunFinish;
++  let completed = false;
++  let ownHost: AgyHost | undefined;
 +  try {
 +    if (claim.request.protocol !== CLAUDE_CODE_WORKER_PROTOCOL)
 +      throw new Error('Unsupported worker protocol');
@@ -5105,19 +5867,18 @@ index 0000000000..a4f2383ad1
 +      }
 +    }
 +    if (!session && antigravity) {
-+      // agy takes the prompt when its ACP session starts, so wait for the images first.
-+      const resolved = await prompt;
 +      timing.markSpawned();
-+      await mkdir(config.agyWorkspaceDir, { mode: 0o700, recursive: true });
-+      session = await startAgySession({
++      // A worker started without a host serves each turn from a process of its own.
++      const host = deps.agyHost ?? (ownHost = new AgyHost({ config, idleMs: 0, mcp }));
++      const started = await host.startTurn({
 +        bridge,
-+        config,
-+        key: claim.operationId,
-+        mcp,
-+        prompt: resolved,
++        operationId: claim.operationId,
 +        request: claim.request,
-+        spawn: deps.spawn,
++        resolvePrompt: resolveImages,
 +      });
++      // Whether the topic's session continued: the main speed-up to watch for.
++      console.info('Antigravity turn:', JSON.stringify(started.plan));
++      session = started.session;
 +      attach(session);
 +      submitted = true;
 +    }
@@ -5150,6 +5911,7 @@ index 0000000000..a4f2383ad1
 +              error: `${cliName} execution failed; check login and worker availability`,
 +              status: 'error',
 +            };
++    completed = finish.status === 'completed';
 +  } catch (error) {
 +    // Do not replay the prompt after any spawn/stream/disk failure. Log only
 +    // the error message (never stderr, prompt or tool arguments).
@@ -5171,7 +5933,10 @@ index 0000000000..a4f2383ad1
 +    await Promise.all(bridgeLoops);
 +    await Promise.all(requests);
 +    await lease.close();
++    // An agy session is kept for the topic's next turn only after a completed run.
++    session?.settle?.(completed);
 +    await session?.dispose();
++    await ownHost?.stop();
 +    // Text held for merging still belongs in the journal after a failure.
 +    await stream.flush().catch(() => {});
 +    delivery.abort();
@@ -5335,10 +6100,10 @@ index 0000000000..0afbd15c15
 +});
 diff --git a/apps/claude-code-worker/src/service.ts b/apps/claude-code-worker/src/service.ts
 new file mode 100644
-index 0000000000..d7247770d6
+index 0000000000..523076f44a
 --- /dev/null
 +++ b/apps/claude-code-worker/src/service.ts
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,205 @@
 +import { mkdir } from 'node:fs/promises';
 +import { setTimeout as delay } from 'node:timers/promises';
 +
@@ -5352,6 +6117,7 @@ index 0000000000..d7247770d6
 +import { discoverAgyModels, hasAgy, readAgyAuthStatus, readAgyVersion } from './agyStatus';
 +import type { WorkerApi } from './api';
 +import { discoverClaudeModels, readClaudeAuthStatus } from './claudeStatus';
++import { AgyHost } from './agyHost';
 +import { CliPrewarmer } from './cliSession';
 +import type { WorkerConfig } from './config';
 +import { pruneImageCache } from './images';
@@ -5369,6 +6135,9 @@ index 0000000000..d7247770d6
 +  const mcp = new LobeBuiltinMcpServer();
 +  await mcp.start();
 +  const prewarmer = new CliPrewarmer({ config, mcp, signal });
++  // agy stays up between turns (as long as a waiting Claude Code CLI may), keeping
++  // each topic's session so a follow-up sends only the new message.
++  const agyHost = new AgyHost({ config, idleMs: config.prewarmIdleMs, mcp });
 +  const capabilities: ClaudeCodeWorkerCapabilities = {
 +    cliVersion: config.cliVersion,
 +    protocolVersion: CLAUDE_CODE_WORKER_PROTOCOL,
@@ -5390,6 +6159,8 @@ index 0000000000..d7247770d6
 +    if (!agyInstalled) return;
 +    const authStatus = await readAgyAuthStatus(config);
 +    health.agyAuthStatus = authStatus;
++    // A session kept under a login that has ended must not serve another turn.
++    if (authStatus !== 'logged_in') void agyHost.stop();
 +    const previous = capabilities.antigravity;
 +    let models = authStatus === 'logged_in' ? previous?.models : undefined;
 +    if (authStatus === 'logged_in' && (!models || Date.now() - agyModelsAt > 3_600_000)) {
@@ -5425,7 +6196,9 @@ index 0000000000..d7247770d6
 +    config,
 +    onSignedIn: (harness) => {
 +      if (harness === 'antigravity') {
-+        // Another Google account may now be signed in: read its models again.
++        // Another Google account may now be signed in: read its models again,
++        // and never continue a session of the previous one.
++        void agyHost.stop();
 +        agyModelsAt = 0;
 +        if (capabilities.antigravity) capabilities.antigravity.models = undefined;
 +      } else {
@@ -5501,7 +6274,7 @@ index 0000000000..d7247770d6
 +          );
 +          const claimMs = Date.now() - requestedAt;
 +          if (claim) {
-+            await runOperation(claim, { api, claimMs, config, mcp, prewarmer, signal });
++            await runOperation(claim, { agyHost, api, claimMs, config, mcp, prewarmer, signal });
 +            pause = false;
 +            // A turn just spent quota; show it at the next heartbeat.
 +            quotaReadAt = 0;
@@ -5532,6 +6305,7 @@ index 0000000000..d7247770d6
 +    await logins;
 +    await quotaReading;
 +    await prewarmer.clear();
++    await agyHost.stop();
 +    await mcp.stop();
 +  }
 +};
@@ -10228,6 +11002,93 @@ index 0000000000..5681cb6ecd
 +  }
 +  return run;
 +};
+diff --git a/apps/server/src/services/claudeCode/conversationBranch.ts b/apps/server/src/services/claudeCode/conversationBranch.ts
+new file mode 100644
+index 0000000000..ae48455de1
+--- /dev/null
++++ b/apps/server/src/services/claudeCode/conversationBranch.ts
+@@ -0,0 +1,81 @@
++import { createHash } from 'node:crypto';
++
++import type {
++  ServerAssistantConversation,
++  ServerAssistantConversationMessage,
++} from '@lobechat/heterogeneous-agents/protocol';
++
++interface BranchMessage {
++  children?: unknown;
++  content?: unknown;
++  fileList?: Array<{ id?: unknown }> | null;
++  id?: unknown;
++  imageList?: Array<{ id?: unknown }> | null;
++  metadata?: { operationId?: unknown } | null;
++  role?: unknown;
++  tool_call_id?: unknown;
++  tools?: unknown;
++}
++
++/** What makes a message the same message for the model: its words, calls and files. */
++const essence = (message: BranchMessage): unknown => ({
++  children: Array.isArray(message.children)
++    ? message.children.map((child) => essence(child as BranchMessage))
++    : undefined,
++  content: message.content ?? null,
++  files: (message.fileList ?? []).map(({ id }) => id),
++  images: (message.imageList ?? []).map(({ id }) => id),
++  role: message.role,
++  toolCallId: message.tool_call_id,
++  tools: message.tools ?? null,
++});
++
++const operationOf = (message: BranchMessage): string | undefined => {
++  if (typeof message.metadata?.operationId === 'string') return message.metadata.operationId;
++  if (!Array.isArray(message.children)) return undefined;
++  for (const child of message.children) {
++    const found = operationOf(child as BranchMessage);
++    if (found) return found;
++  }
++  return undefined;
++};
++
++export const describeBranchMessage = (message: BranchMessage): ServerAssistantConversationMessage => {
++  if (typeof message.id !== 'string' || typeof message.role !== 'string') {
++    throw new Error('Invalid conversation message');
++  }
++  const operationId = operationOf(message);
++  return {
++    digest: createHash('sha256').update(JSON.stringify(essence(message))).digest('hex').slice(0, 24),
++    id: message.id,
++    ...(operationId ? { operationId } : {}),
++    role: message.role,
++  };
++};
++
++/**
++ * The turn's branch as the worker compares it with the agy session it keeps for
++ * the topic. Only a turn that adds a new user message can continue a session.
++ */
++export const describeConversationBranch = ({
++  historyMessages,
++  source,
++  threadId,
++  topicId,
++}: {
++  historyMessages: readonly unknown[];
++  /** The new user message, when the turn has one (not a regeneration or a resumed tool). */
++  source?: unknown;
++  threadId?: string | null;
++  topicId: string;
++}): Omit<ServerAssistantConversation, 'continuationPrompt'> => {
++  const current =
++    source && (source as BranchMessage).role === 'user'
++      ? describeBranchMessage(source as BranchMessage)
++      : undefined;
++  return {
++    ...(current ? { current } : {}),
++    key: `${topicId}:${threadId ?? ''}`,
++    messages: historyMessages.map((message) => describeBranchMessage(message as BranchMessage)),
++  };
++};
 diff --git a/apps/server/src/services/claudeCode/deviceTools.test.ts b/apps/server/src/services/claudeCode/deviceTools.test.ts
 new file mode 100644
 index 0000000000..5bac099c5f
@@ -11523,10 +12384,10 @@ index 0000000000..33e814a6f5
 +};
 diff --git a/apps/server/src/services/claudeCode/prepareClaim.ts b/apps/server/src/services/claudeCode/prepareClaim.ts
 new file mode 100644
-index 0000000000..c0572db046
+index 0000000000..1a153c83f5
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/prepareClaim.ts
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,304 @@
 +import type { AgentState } from '@lobechat/agent-runtime';
 +import type { AgentRunInitRequest } from '@lobechat/types';
 +import { resolveWorkerHarness, workerHarnessProvider } from '@lobechat/types';
@@ -11550,6 +12411,7 @@ index 0000000000..c0572db046
 +import { hasServerRuntime } from '@/server/services/toolExecution/serverRuntimes';
 +
 +import { buildClaudeCodeContext } from './buildContext';
++import { describeConversationBranch } from './conversationBranch';
 +import { CLAUDE_CODE_DEVICE_TOOLS } from './deviceTools';
 +import { assertClaudeCodeAvailable, type ClaudeCodeTurnOverrides } from './enqueue';
 +import { harnessHasModel, harnessOf } from './harness';
@@ -11789,6 +12651,15 @@ index 0000000000..c0572db046
 +    )) ?? {};
 +  const effort = CLAUDE_CODE_EFFORT_LEVELS.find((level) => level === reasoningEffort);
 +  const prepared = prepareClaudeCodeContext({
++    branch:
++      harness === 'antigravity'
++        ? describeConversationBranch({
++            historyMessages,
++            source: initRequest.resumeFromHistory ? undefined : sourceWithFiles,
++            threadId: run.threadId,
++            topicId: run.topicId,
++          })
++        : undefined,
 +    context,
 +    effort,
 +    state: freshState,
@@ -11823,15 +12694,18 @@ index 0000000000..c0572db046
 +};
 diff --git a/apps/server/src/services/claudeCode/prepareContext.test.ts b/apps/server/src/services/claudeCode/prepareContext.test.ts
 new file mode 100644
-index 0000000000..03e89ab59d
+index 0000000000..00b5943734
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/prepareContext.test.ts
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,319 @@
 +import type { AgentState, ContextBuildOutput } from '@lobechat/agent-runtime';
 +import { CanvasManifest } from '@lobechat/builtin-tool-canvas';
 +import { ToolNameResolver } from '@lobechat/context-engine';
 +import { describe, expect, it } from 'vitest';
 +
++import { ANTIGRAVITY_SERVER_PROVIDER } from '@lobechat/types';
++
++import { describeConversationBranch } from './conversationBranch';
 +import { MAX_EARLIER_IMAGES, prepareClaudeCodeContext } from './prepareContext';
 +
 +const makeState = (): AgentState =>
@@ -12100,19 +12974,62 @@ index 0000000000..03e89ab59d
 +    context.messages = [{ content: 'Only a system message', role: 'system' }];
 +    expect(() => prepare(makeState(), context)).toThrow('no user input');
 +  });
++
++  it('lets an agy turn continue the topic’s session with only the new user message', () => {
++    const state = makeState();
++    state.modelRuntimeConfig = { model: 'gemini-4-neon-high', provider: ANTIGRAVITY_SERVER_PROVIDER };
++    const branch = describeConversationBranch({
++      historyMessages: [
++        { content: 'old question', id: 'u1', role: 'user' },
++        { content: 'old answer', id: 'a1', metadata: { operationId: 'op-1' }, role: 'assistant' },
++      ],
++      source: { content: 'new question', id: 'u2', imageList: [{ id: 'img' }], role: 'user' },
++      threadId: null,
++      topicId: 'topic-one',
++    });
++    const { request } = prepareClaudeCodeContext({
++      branch,
++      context: makeContext(),
++      isServerTool: () => true,
++      state,
++    });
++    expect(request.conversation).toMatchObject({
++      continuationPrompt: [{ text: 'new question with attachment context', type: 'text' }],
++      current: { id: 'u2', role: 'user' },
++      key: 'topic-one:',
++      messages: [
++        { id: 'u1', role: 'user' },
++        { id: 'a1', operationId: 'op-1', role: 'assistant' },
++      ],
++    });
++    // An edit changes a message's digest; the same message keeps it.
++    const again = describeConversationBranch({
++      historyMessages: [{ content: 'old question', id: 'u1', role: 'user' }],
++      topicId: 'topic-one',
++    });
++    expect(again.messages[0].digest).toBe(branch.messages[0].digest);
++    const edited = describeConversationBranch({
++      historyMessages: [{ content: 'edited question', id: 'u1', role: 'user' }],
++      topicId: 'topic-one',
++    });
++    expect(edited.messages[0].digest).not.toBe(branch.messages[0].digest);
++    // Claude Code requests never carry it.
++    expect(prepare().request).not.toHaveProperty('conversation');
++  });
 +});
 diff --git a/apps/server/src/services/claudeCode/prepareContext.ts b/apps/server/src/services/claudeCode/prepareContext.ts
 new file mode 100644
-index 0000000000..866a67d982
+index 0000000000..ba8d60ec4d
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/prepareContext.ts
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,205 @@
 +import type { AgentState, ContextBuildOutput } from '@lobechat/agent-runtime';
 +import { ToolNameResolver } from '@lobechat/context-engine';
 +import type {
 +  AgentContentBlock,
 +  ClaudeCodeAssistantRequest,
 +  ClaudeCodeAssistantTool,
++  ServerAssistantConversation,
 +} from '@lobechat/heterogeneous-agents/protocol';
 +import { CLAUDE_CODE_WORKER_PROTOCOL } from '@lobechat/heterogeneous-agents/protocol';
 +import { resolveWorkerHarness } from '@lobechat/types';
@@ -12186,11 +13103,14 @@ index 0000000000..866a67d982
 + * from a second implementation. Each invocation starts an independent CLI turn.
 + */
 +export const prepareClaudeCodeContext = ({
++  branch,
 +  context,
 +  effort,
 +  isServerTool,
 +  state,
 +}: {
++  /** (Antigravity) The branch the turn continues; see `ServerAssistantConversation`. */
++  branch?: Omit<ServerAssistantConversation, 'continuationPrompt'>;
 +  context: ContextBuildOutput;
 +  effort?: ClaudeCodeAssistantRequest['effort'];
 +  isServerTool: (identifier: string, apiName: string, type: string) => boolean;
@@ -12279,8 +13199,23 @@ index 0000000000..866a67d982
 +      ? [{ text: JSON.stringify({ tool_calls: message.tool_calls }), type: 'text' as const }]
 +      : []),
 +  ]);
++  // A session that already holds the earlier turns needs only the messages after
++  // the last answer: the new user message with its images and attachments.
++  const lastAnswer = conversation.findLastIndex((message) => message.role !== 'user');
++  const continuationPrompt =
++    conversation.length > 0 && conversation.at(-1)!.role === 'user'
++      ? conversation.slice(lastAnswer + 1).flatMap((message) => contentBlocks(message.content))
++      : undefined;
 +  return {
 +    request: {
++      ...(harness === 'antigravity' && branch
++        ? {
++            conversation: {
++              ...branch,
++              ...(branch.current && continuationPrompt?.length ? { continuationPrompt } : {}),
++            },
++          }
++        : {}),
 +      ...(effort ? { effort } : {}),
 +      // Claude Code requests stay exactly as before, so waiting CLIs still match.
 +      ...(harness === 'antigravity' ? { harness } : {}),
@@ -17446,10 +18381,10 @@ index 303d3136fa..34c90fa031 100644
    return createAcpSpawnHandle(bridge, session, undefined, {
      sendUserMessage: async (followUp, sendOptions) => {
 diff --git a/packages/heterogeneous-agents/src/protocol/index.ts b/packages/heterogeneous-agents/src/protocol/index.ts
-index 42341f675a..954e089e16 100644
+index 42341f675a..6153158b0d 100644
 --- a/packages/heterogeneous-agents/src/protocol/index.ts
 +++ b/packages/heterogeneous-agents/src/protocol/index.ts
-@@ -29,6 +29,15 @@ export {
+@@ -29,6 +29,17 @@ export {
    type HeterogeneousPromptEngineInput,
    type HeterogeneousPromptImage,
  } from './promptEngine';
@@ -17461,16 +18396,18 @@ index 42341f675a..954e089e16 100644
 +  type ClaudeCodeWorkerEvent,
 +  type ClaudeCodeWorkerToolResponse,
 +  type ClaudeCodeWorkerToolResult,
++  type ServerAssistantConversation,
++  type ServerAssistantConversationMessage,
 +} from './serverAssistant';
  export type {
    AgentContentBlock,
    AgentImageBlock,
 diff --git a/packages/heterogeneous-agents/src/protocol/serverAssistant.ts b/packages/heterogeneous-agents/src/protocol/serverAssistant.ts
 new file mode 100644
-index 0000000000..5290954d01
+index 0000000000..cc56695759
 --- /dev/null
 +++ b/packages/heterogeneous-agents/src/protocol/serverAssistant.ts
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,81 @@
 +import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
 +
 +import type { AgentPromptInput } from './types';
@@ -17488,7 +18425,36 @@ index 0000000000..5290954d01
 +  type: string;
 +}
 +
++/** One LobeHub message of the turn's conversation branch, as the worker compares it. */
++export interface ServerAssistantConversationMessage {
++  /** Changes whenever the message's content does (an edit). */
++  digest: string;
++  id: string;
++  /** The worker run that wrote it, for assistant and tool messages. */
++  operationId?: string;
++  role: string;
++}
++
++/**
++ * (Antigravity) The turn's place in its LobeHub conversation, so the worker can
++ * keep one agy session per topic and send only what is new. LobeHub stays the
++ * record: whenever the session may not hold exactly `messages`, the worker
++ * starts a new one from the full `prompt`.
++ */
++export interface ServerAssistantConversation {
++  /** This turn's new user message. Absent when the turn does not end with one. */
++  current?: ServerAssistantConversationMessage;
++  /** What a session that already holds `messages` is sent instead of `prompt`. */
++  continuationPrompt?: AgentPromptInput;
++  /** The topic (and thread) the turn belongs to. */
++  key: string;
++  /** The branch's earlier messages, oldest first. */
++  messages: ServerAssistantConversationMessage[];
++}
++
 +export interface ClaudeCodeAssistantRequest {
++  /** (Antigravity) Lets the worker continue the topic's agy session. */
++  conversation?: ServerAssistantConversation;
 +  effort?: 'high' | 'low' | 'max' | 'medium' | 'xhigh';
 +  /** The CLI that runs the turn; absent means Claude Code. */
 +  harness?: 'antigravity' | 'claude-code';
@@ -17730,10 +18696,21 @@ index 0000000000..e9ec663aec
 +
 +export const ASSISTANT_ISOLATION_ARGS = ['--setting-sources', '', '--strict-mcp-config'] as const;
 diff --git a/packages/heterogeneous-agents/src/spawn/index.ts b/packages/heterogeneous-agents/src/spawn/index.ts
-index 3eacc16214..501b0b50ef 100644
+index 3eacc16214..5dfbad8e22 100644
 --- a/packages/heterogeneous-agents/src/spawn/index.ts
 +++ b/packages/heterogeneous-agents/src/spawn/index.ts
-@@ -203,6 +203,7 @@ export {
+@@ -24,6 +24,10 @@ export {
+   buildAntigravityAcpPrompt,
+   isAntigravityAcpSessionNotFoundError,
+ } from '../adapters/antigravity/session';
++export {
++  buildAntigravityElicitationResponse,
++  parseAntigravityQuestions,
++} from '../adapters/antigravity/elicitation';
+ export {
+   buildClaudeSdkUserMessageFromStreamJson,
+   ClaudeAgentSdkSession,
+@@ -203,6 +207,7 @@ export {
  // import time. Import it from the dedicated `@lobechat/heterogeneous-agents/
  // resolveCliCommand` subpath instead.
  export { AMP_BASE_ARGS } from '../adapters/amp/runtime';
