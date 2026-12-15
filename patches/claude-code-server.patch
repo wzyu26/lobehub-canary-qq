@@ -6838,11 +6838,102 @@ index 0000000000..f80f375fcb
 +    expect(await redis.xlen(key)).toBe(1);
 +  });
 +});
+diff --git a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.stop.test.ts b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.stop.test.ts
+index 190dc718ac..ea39edabaa 100644
+--- a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.stop.test.ts
++++ b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.stop.test.ts
+@@ -228,3 +228,44 @@ it('routes a resumed MCP approval through its durable executor map when the orig
+   expect(dispatchClient).toHaveBeenCalledOnce();
+   expect(fixture.execute).not.toHaveBeenCalled();
+ });
++
++describe('the assistant message a resumed call belongs to', () => {
++  it('hands the tool the assistant row above its own tool row, not the tool row', async () => {
++    const fixture = setup([]);
++    const messages = fixture.host.transports.messages as unknown as Record<string, unknown>;
++    messages.getToolMessage = vi.fn(async () => ({
++      content: '',
++      id: 'tool-row',
++      role: 'tool',
++      tool_call_id: 'native-1',
++    }));
++    (fixture.host.transports.tools as unknown as { ctx: Record<string, unknown> }).ctx.messageModel =
++      {
++        findById: vi.fn(async (id: string) =>
++          id === 'tool-row' ? { id, parentId: 'assistant', role: 'tool' } : undefined,
++        ),
++      };
++
++    await fixture.executors.call_tool(
++      {
++        payload: { parentMessageId: 'tool-row', skipCreateToolMessage: true, toolCalling: call() },
++        type: 'call_tool',
++      },
++      fixture.state,
++    );
++
++    expect(fixture.execute).toHaveBeenCalledWith(
++      expect.anything(),
++      expect.objectContaining({ assistantMessageId: 'assistant', toolMessageId: 'tool-row' }),
++    );
++  });
++
++  it('keeps the parent of a fresh call as its assistant message', async () => {
++    const fixture = setup([]);
++    await fixture.step();
++    expect(fixture.execute).toHaveBeenCalledWith(
++      expect.anything(),
++      expect.objectContaining({ assistantMessageId: 'assistant' }),
++    );
++  });
++});
 diff --git a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-index c8bec922af..fa2f200612 100644
+index c8bec922af..4c9470a954 100644
 --- a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
 +++ b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-@@ -406,7 +406,7 @@ export class ServerToolTransport implements ToolTransport {
+@@ -157,6 +157,23 @@ export class ServerToolTransport implements ToolTransport {
+     }
+   }
+ 
++  /**
++   * The assistant message that owns this tool call. A resumed call
++   * (`call_tool` with `skipCreateToolMessage`) passes its own tool row as
++   * `parentMessageId`; identity checks (MCP elicitation) need the assistant row
++   * above it, or every such call is refused as foreign to the conversation.
++   */
++  private async resolveOwningAssistantMessageId(context: ToolRunContext): Promise<string> {
++    if (
++      !context.reuseExistingMessage ||
++      !context.toolMessageId ||
++      context.toolMessageId !== context.parentMessageId
++    )
++      return context.parentMessageId;
++    const row = await this.ctx.messageModel.findById(context.toolMessageId);
++    return row?.role === 'tool' && row.parentId ? row.parentId : context.parentMessageId;
++  }
++
+   async run(chatToolPayload: ChatToolPayload, context: ToolRunContext): Promise<ToolRunExecution> {
+     const { operationId, serverDB, stepIndex, streamManager, toolExecutionService, userId } =
+       this.ctx;
+@@ -260,7 +277,7 @@ export class ServerToolTransport implements ToolTransport {
+         const dispatchResult = await dispatchClientTool(chatToolPayload, {
+           userId,
+           agentId: context.state.origin?.agentId,
+-          assistantMessageId: context.parentMessageId,
++          assistantMessageId: await this.resolveOwningAssistantMessageId(context),
+           documentId: context.state.origin?.documentId,
+           groupId: context.state.origin?.groupId,
+           operationId,
+@@ -336,7 +353,7 @@ export class ServerToolTransport implements ToolTransport {
+               billingAgentId: this.ctx.billingAgentId,
+               ...(agentVisibility !== undefined && { agentVisibility }),
+               // Assistant message owning this tool call (≠ source user message).
+-              assistantMessageId: context.parentMessageId,
++              assistantMessageId: await this.resolveOwningAssistantMessageId(context),
+               // Who in the IM conversation asked for this run; tools that act for the owner
+               // (changing a bot's settings) refuse anyone else.
+               botContext: context.state.principal?.actor?.bot,
+@@ -406,7 +423,7 @@ export class ServerToolTransport implements ToolTransport {
              }),
            {
              isInterrupted: () => isOperationInterrupted(this.ctx),
@@ -12268,10 +12359,10 @@ index 0000000000..a001588f11
 +};
 diff --git a/apps/server/src/services/claudeCode/messageScope.ts b/apps/server/src/services/claudeCode/messageScope.ts
 new file mode 100644
-index 0000000000..33e814a6f5
+index 0000000000..5dcc754207
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/messageScope.ts
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,131 @@
 +import { createHash } from 'node:crypto';
 +
 +import type { AgentState } from '@lobechat/agent-runtime';
@@ -12314,6 +12405,27 @@ index 0000000000..33e814a6f5
 +    )
 +    .limit(1);
 +  return row;
++};
++
++/**
++ * The CLI streams the assistant turn holding a tool_use before it calls the tool,
++ * but the call can reach the bridge before the worker has delivered and projected
++ * that turn. Waiting briefly lets the call reuse the projected row under its own
++ * assistant message instead of hanging a second row under the previous one, where
++ * the call's identity no longer matches the conversation.
++ */
++export const waitForClaudeCodeToolMessage = async (
++  db: LobeChatDatabase,
++  run: ClaudeCodeRunView,
++  toolCallId: string,
++  { signal, timeoutMs = 3000 }: { signal?: AbortSignal; timeoutMs?: number } = {},
++) => {
++  const deadline = Date.now() + timeoutMs;
++  while (true) {
++    const row = await findClaudeCodeToolMessage(db, run, toolCallId);
++    if (row || signal?.aborted || Date.now() >= deadline) return row;
++    await new Promise((resolve) => setTimeout(resolve, 100));
++  }
 +};
 +
 +/** The run lock is shared with projection, so a late tools_calling cannot create a second row. */
@@ -13893,10 +14005,10 @@ index 0000000000..6ce5cb06b0
 +};
 diff --git a/apps/server/src/services/claudeCode/toolBridge.test.ts b/apps/server/src/services/claudeCode/toolBridge.test.ts
 new file mode 100644
-index 0000000000..40d83a591d
+index 0000000000..3cb9dcd617
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/toolBridge.test.ts
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,288 @@
 +// @vitest-environment node
 +import { beforeEach, describe, expect, it, vi } from 'vitest';
 +
@@ -13924,6 +14036,7 @@ index 0000000000..40d83a591d
 +  updateMessage: vi.fn(),
 +  updateState: vi.fn(),
 +  wait: vi.fn(),
++  waitMessage: vi.fn(),
 +}));
 +vi.mock('@lobechat/agent-runtime', () => ({ callTool: () => mocks.execute }));
 +vi.mock('@/database/models/claudeCode', () => ({
@@ -13960,6 +14073,7 @@ index 0000000000..40d83a591d
 +vi.mock('./messageScope', () => ({
 +  ensureClaudeCodeToolMessage: mocks.ensure,
 +  findClaudeCodeToolMessage: mocks.findMessage,
++  waitForClaudeCodeToolMessage: mocks.waitMessage,
 +}));
 +
 +const state = () => ({
@@ -14030,6 +14144,18 @@ index 0000000000..40d83a591d
 +});
 +
 +describe('executeClaudeCodeTool', () => {
++  it('lets projection place the call under its own assistant turn before falling back to a row of its own', async () => {
++    await executeClaudeCodeTool(params);
++    expect(mocks.waitMessage).toHaveBeenCalledWith(
++      params.db,
++      expect.objectContaining({ operationId: 'run' }),
++      params.toolCallId,
++      expect.objectContaining({ signal: expect.any(AbortSignal) }),
++    );
++    expect(mocks.waitMessage.mock.invocationCallOrder[0]).toBeLessThan(
++      mocks.ensure.mock.invocationCallOrder[0],
++    );
++  });
 +  it('validates the server schema and rejects undeclared identity arguments without coercing them', async () => {
 +    await expect(executeClaudeCodeTool({ ...params, args: { title: 2 } })).rejects.toMatchObject({
 +      code: 'invalid_tool_arguments',
@@ -14173,10 +14299,10 @@ index 0000000000..40d83a591d
 +});
 diff --git a/apps/server/src/services/claudeCode/toolBridge.ts b/apps/server/src/services/claudeCode/toolBridge.ts
 new file mode 100644
-index 0000000000..aef13cf7e5
+index 0000000000..226f101ee5
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/toolBridge.ts
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,286 @@
 +import type { AgentState, GeneralChatAgent, ToolRunResult } from '@lobechat/agent-runtime';
 +import { callTool } from '@lobechat/agent-runtime';
 +import type {
@@ -14195,7 +14321,11 @@ index 0000000000..aef13cf7e5
 +
 +import type { ClaudeCodeBridgeScope } from './interventionBridge';
 +import { waitClaudeCodeIntervention } from './interventionBridge';
-+import { ensureClaudeCodeToolMessage, findClaudeCodeToolMessage } from './messageScope';
++import {
++  ensureClaudeCodeToolMessage,
++  findClaudeCodeToolMessage,
++  waitForClaudeCodeToolMessage,
++} from './messageScope';
 +
 +const toWorkerResult = (result: ToolRunResult): ClaudeCodeWorkerToolResult => ({
 +  content: [{ text: result.content, type: 'text' }],
@@ -14325,6 +14455,7 @@ index 0000000000..aef13cf7e5
 +  }, 10_000);
 +  let toolMessageId: string | undefined;
 +  try {
++    await waitForClaudeCodeToolMessage(db, run, toolCallId, { signal: abort.signal });
 +    const messageId = await ensureClaudeCodeToolMessage(db, run, tool);
 +    toolMessageId = messageId;
 +    const service = new AgentRuntimeService(db, userId, {

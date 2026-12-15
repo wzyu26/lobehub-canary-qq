@@ -98,7 +98,7 @@ jobs:
         run: |
           # Upstream owns the checker choice (it replaced tsgo with tsrs).
           pnpm run type-check
-          pnpm exec vitest run apps/server/src/services/claudeCode apps/server/src/router-hono/claude-code apps/server/src/globalConfig/__tests__/claudeCodeCatalog.integration.test.ts apps/server/src/services/agentRuntime/__tests__/StaleOperationReaper.test.ts apps/server/src/services/agentRuntime/AgentRuntimeService/__tests__/interrupt.test.ts
+          pnpm exec vitest run apps/server/src/services/claudeCode apps/server/src/router-hono/claude-code apps/server/src/globalConfig/__tests__/claudeCodeCatalog.integration.test.ts apps/server/src/services/agentRuntime/__tests__/StaleOperationReaper.test.ts apps/server/src/services/agentRuntime/AgentRuntimeService/__tests__/interrupt.test.ts apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.stop.test.ts
       - name: Ordinary assistant routing and model entry
         working-directory: source
         run: pnpm exec vitest run src/store/chat/slices/agentRun/actions/__tests__/claudeCodeRouting.test.ts src/store/chat/slices/agentRun/actions/dispatch/resolveAssistantTransport.test.ts src/hooks/claudeCodeModels.test.ts src/hooks/useClaudeCodeModels.test.ts apps/server/src/services/aiAgent/pipeline/turnSetup.claudeCode.test.ts apps/server/src/services/agentRuntime/CompletionLifecycle/index.backgroundDb.test.ts
