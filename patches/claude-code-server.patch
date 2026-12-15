@@ -6653,7 +6653,7 @@ index 0000000000..7a550328d8
 +  });
 +});
 diff --git a/apps/server/src/modules/AgentRuntime/GatewayStreamNotifier.ts b/apps/server/src/modules/AgentRuntime/GatewayStreamNotifier.ts
-index 2ac4b1bd9b..423d9b33d5 100644
+index 25b295017c..fc3bfcb1f2 100644
 --- a/apps/server/src/modules/AgentRuntime/GatewayStreamNotifier.ts
 +++ b/apps/server/src/modules/AgentRuntime/GatewayStreamNotifier.ts
 @@ -229,7 +229,7 @@ export class GatewayStreamNotifier implements IStreamEventManager {
@@ -6888,10 +6888,10 @@ index 190dc718ac..ea39edabaa 100644
 +  });
 +});
 diff --git a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-index c8bec922af..4c9470a954 100644
+index 9d91cd55ab..1df64b46c0 100644
 --- a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
 +++ b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-@@ -157,6 +157,23 @@ export class ServerToolTransport implements ToolTransport {
+@@ -158,6 +158,23 @@ export class ServerToolTransport implements ToolTransport {
      }
    }
  
@@ -6915,7 +6915,7 @@ index c8bec922af..4c9470a954 100644
    async run(chatToolPayload: ChatToolPayload, context: ToolRunContext): Promise<ToolRunExecution> {
      const { operationId, serverDB, stepIndex, streamManager, toolExecutionService, userId } =
        this.ctx;
-@@ -260,7 +277,7 @@ export class ServerToolTransport implements ToolTransport {
+@@ -262,7 +279,7 @@ export class ServerToolTransport implements ToolTransport {
          const dispatchResult = await dispatchClientTool(chatToolPayload, {
            userId,
            agentId: context.state.origin?.agentId,
@@ -6924,16 +6924,25 @@ index c8bec922af..4c9470a954 100644
            documentId: context.state.origin?.documentId,
            groupId: context.state.origin?.groupId,
            operationId,
-@@ -336,7 +353,7 @@ export class ServerToolTransport implements ToolTransport {
+@@ -301,6 +318,8 @@ export class ServerToolTransport implements ToolTransport {
+           manifest: context.effectiveManifestMap[chatToolPayload.identifier],
+         });
+         const agentVisibility = await this.resolveAgentVisibility(context);
++        // Resolved before the retry wrapper: its callback is synchronous.
++        const assistantMessageId = await this.resolveOwningAssistantMessageId(context);
+ 
+         // Re-checked after the visibility await for the same reason as above:
+         // every await between entry and launch reopens the cancellation window.
+@@ -338,7 +357,7 @@ export class ServerToolTransport implements ToolTransport {
                billingAgentId: this.ctx.billingAgentId,
                ...(agentVisibility !== undefined && { agentVisibility }),
                // Assistant message owning this tool call (≠ source user message).
 -              assistantMessageId: context.parentMessageId,
-+              assistantMessageId: await this.resolveOwningAssistantMessageId(context),
++              assistantMessageId,
                // Who in the IM conversation asked for this run; tools that act for the owner
                // (changing a bot's settings) refuse anyone else.
                botContext: context.state.principal?.actor?.bot,
-@@ -406,7 +423,7 @@ export class ServerToolTransport implements ToolTransport {
+@@ -408,7 +427,7 @@ export class ServerToolTransport implements ToolTransport {
              }),
            {
              isInterrupted: () => isOperationInterrupted(this.ctx),
@@ -7886,10 +7895,10 @@ index 53f06604ac..b261b09352 100644
  app.all('/api/device/managed/*', (c) => device.fetch(c.req.raw));
  app.all('/api/workflows', (c) => fetchWith(c, () => import('./workflows')));
 diff --git a/apps/server/src/routers/lambda/aiAgent/hetero.ts b/apps/server/src/routers/lambda/aiAgent/hetero.ts
-index fe3ff0a275..f44e6ec708 100644
+index a62459e3d9..d3cccfc4eb 100644
 --- a/apps/server/src/routers/lambda/aiAgent/hetero.ts
 +++ b/apps/server/src/routers/lambda/aiAgent/hetero.ts
-@@ -37,6 +37,7 @@ import {
+@@ -39,6 +39,7 @@ import {
  } from '@/server/services/aiAgent/steerQueue/heteroControl';
  import { setHeteroPermissionMode } from '@/server/services/aiAgent/steerQueue/heteroPermissionMode';
  import { stopHeteroBackgroundTask } from '@/server/services/aiAgent/steerQueue/heteroStopTask';
@@ -7897,7 +7906,7 @@ index fe3ff0a275..f44e6ec708 100644
  import { HeterogeneousAgentService } from '@/server/services/heterogeneousAgent';
  import {
    HeteroOperationPrincipalError,
-@@ -958,6 +959,20 @@ export const heteroRouter = router({
+@@ -1012,6 +1013,20 @@ export const heteroRouter = router({
          workspaceId: ctx.workspaceId,
        });
  
@@ -8129,10 +8138,10 @@ index 0000000000..c74f6d678f
 +  }),
 +});
 diff --git a/apps/server/src/routers/lambda/index.ts b/apps/server/src/routers/lambda/index.ts
-index 5efab2f1c7..f37547c62f 100644
+index e4eab7ad7b..fbba597daf 100644
 --- a/apps/server/src/routers/lambda/index.ts
 +++ b/apps/server/src/routers/lambda/index.ts
-@@ -61,6 +61,7 @@ import { briefRouter } from './brief';
+@@ -62,6 +62,7 @@ import { briefRouter } from './brief';
  import { canvasRouter } from './canvas';
  import { changelogRouter } from './changelog';
  import { chunkRouter } from './chunk';
@@ -8140,7 +8149,7 @@ index 5efab2f1c7..f37547c62f 100644
  import { comfyuiRouter } from './comfyui';
  import { composioRouter } from './composio';
  import { configRouter } from './config';
-@@ -182,6 +183,7 @@ export const lambdaRouter = router({
+@@ -184,6 +185,7 @@ export const lambdaRouter = router({
    auth: authRouter,
    tts: ttsRouter,
    chunk: chunkRouter,
@@ -8149,7 +8158,7 @@ index 5efab2f1c7..f37547c62f 100644
    config: configRouter,
    connector: connectorRouter,
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts
-index 2a01591e3b..80bac84ce1 100644
+index a1cddb346e..9e33e503b6 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts
 @@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
@@ -8182,10 +8191,10 @@ index 2a01591e3b..80bac84ce1 100644
          ? deriveAgentInterventionQueueDeduplicationId(operationId, initialStepCount)
          : undefined;
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
-index 2a9cce54dd..baa3be52bd 100644
+index 9a77c8b3fc..baaf54fa33 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
-@@ -238,6 +238,10 @@ export async function executeStep(
+@@ -247,6 +247,10 @@ export async function executeStep(
        }
        stopRunSlotLease = startRunSlotLease(deps.userId, agentState);
  
@@ -8197,10 +8206,10 @@ index 2a9cce54dd..baa3be52bd 100644
        // that init here, after the step claim and before anything is published.
        let deferredInitContext: AgentRuntimeContext | undefined;
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts
-index 504f458fb1..37bf81f5ca 100644
+index 6585d3da9a..a0a8ae3d51 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts
-@@ -692,6 +692,11 @@ export class AgentRuntimeService {
+@@ -703,6 +703,11 @@ export class AgentRuntimeService {
      return createAgentRuntime(this.context, ...args);
    }
  
@@ -8281,10 +8290,10 @@ index cf2041c5c2..a07d7750f9 100644
        ...(params.clientProtocol === 2 && { clientProtocol: 2 as const }),
        ...(params.includeFinalState === true && { includeFinalState: true }),
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts
-index d6dc1f8f16..efe0b9c2df 100644
+index b584cbba52..2e4b0ba222 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts
-@@ -403,7 +403,7 @@ export async function createAgentRuntime(
+@@ -405,7 +405,7 @@ export async function createAgentRuntime(
      executors: withGraphSteerReopen(createRuntimeExecutors(executorContext), operationId),
    });
  
@@ -8644,10 +8653,10 @@ index a0a66bcd96..789184ed36 100644
      return { canUseDevice: true, reason: 'first-party' };
    }
 diff --git a/apps/server/src/services/aiAgent/index.ts b/apps/server/src/services/aiAgent/index.ts
-index 9f2e26c4ef..c6184d1060 100644
+index e396ab2ff7..b8169b7d37 100644
 --- a/apps/server/src/services/aiAgent/index.ts
 +++ b/apps/server/src/services/aiAgent/index.ts
-@@ -733,6 +733,7 @@ export class AiAgentService {
+@@ -734,6 +734,7 @@ export class AiAgentService {
     * AgentRuntimeService.
     */
    runDeferredInit = async (params: {
@@ -8732,18 +8741,18 @@ index 8d4fe4cca5..af36b6aa98 100644
    const { discovery, initialContext, prep } = await traceSendStage('operation_init', () =>
      runOperationInit(
 diff --git a/apps/server/src/services/aiAgent/pipeline/execTurn.ts b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
-index 75a8bddde7..344f290fc3 100644
+index 977cc37a45..8c4533037e 100644
 --- a/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
-@@ -3,6 +3,7 @@ import { getLegacyDisabledBuiltinToolIds } from '@lobechat/builtin-tools';
- import type { LobeChatDatabase } from '@lobechat/database';
+@@ -4,6 +4,7 @@ import type { LobeChatDatabase } from '@lobechat/database';
  import { getLegacyDisabledBuiltinSkillIds } from '@lobechat/mecha/builtinSkillGate';
+ import { buildSentAt } from '@lobechat/prompts';
  import type { AgentSenderMetadata, ExecAgentResult, UserInterventionConfig } from '@lobechat/types';
 +import { resolveWorkerHarness } from '@lobechat/types';
  import {
    agentShareFileAccessScope,
    ordinaryFileAccessScope,
-@@ -27,6 +28,11 @@ import type { AgentConfigWithId } from '@/server/services/agent';
+@@ -28,6 +29,11 @@ import type { AgentConfigWithId } from '@/server/services/agent';
  import type { AgentDocumentsService } from '@/server/services/agentDocuments';
  import type { AgentRuntimeService } from '@/server/services/agentRuntime';
  import { getAbortError, throwIfAborted } from '@/server/services/agentRuntime/abort';
@@ -8755,7 +8764,7 @@ index 75a8bddde7..344f290fc3 100644
  import type { ComposioService } from '@/server/services/composio';
  import { DocumentService } from '@/server/services/document';
  import {
-@@ -371,6 +377,8 @@ export const execAgentTurn = async (
+@@ -378,6 +384,8 @@ export const execAgentTurn = async (
      userId: deps.userId,
    });
  
@@ -8764,7 +8773,7 @@ index 75a8bddde7..344f290fc3 100644
    let resumeParentMessage: Awaited<ReturnType<MessageModel['findById']>>;
  
    // `resumeApproval` implies the same "load parent message + skip user
-@@ -610,6 +618,26 @@ export const execAgentTurn = async (
+@@ -633,6 +641,26 @@ export const execAgentTurn = async (
      topicId,
    } = turn;
  
@@ -8791,7 +8800,7 @@ index 75a8bddde7..344f290fc3 100644
    // Shared context for the extracted execAgent pipeline stages
    // (`pipeline/*`). Built after the turn rows exist so every stage sees the
    // persisted anchors; `agentConfig` stays the same mutable object so stage
-@@ -806,7 +834,7 @@ export const execAgentTurn = async (
+@@ -828,7 +856,7 @@ export const execAgentTurn = async (
      approvalOwnerAssistantId,
      approvedToolEntries,
      attachedFileIds,
@@ -8800,7 +8809,7 @@ index 75a8bddde7..344f290fc3 100644
      disableSelfFeedbackIntentTool: params.disableSelfFeedbackIntentTool,
      disableTools: params.disableTools,
      ephemeralUserMessage,
-@@ -819,15 +847,15 @@ export const execAgentTurn = async (
+@@ -841,15 +869,15 @@ export const execAgentTurn = async (
      functionTools,
      globalMemoryEnabled,
      hasMentionedAgents,
@@ -8820,7 +8829,7 @@ index 75a8bddde7..344f290fc3 100644
      resumeApproval,
      resumeApprovalPlugin,
      resumeApprovals,
-@@ -837,7 +865,7 @@ export const execAgentTurn = async (
+@@ -859,7 +887,7 @@ export const execAgentTurn = async (
      runAttachments,
      selectedSkillIds,
      selectedToolIds,
@@ -8829,7 +8838,7 @@ index 75a8bddde7..344f290fc3 100644
      viewedGoal: appContext?.viewedGoal,
    });
  
-@@ -928,7 +956,7 @@ export const execAgentTurn = async (
+@@ -950,7 +978,7 @@ export const execAgentTurn = async (
  
    // 19. Create the operation via AgentRuntimeService, persist the reconnect
    // marker, and mint the gateway token (see `pipeline/startOperation`).
@@ -8838,7 +8847,7 @@ index 75a8bddde7..344f290fc3 100644
      startOperation(
        {
          agentRuntimeService: deps.agentRuntimeService,
-@@ -950,7 +978,7 @@ export const execAgentTurn = async (
+@@ -972,7 +1000,7 @@ export const execAgentTurn = async (
          approvalSourceOperationId,
          approvalSourceToolMessageIds,
          autoSkillIds,
@@ -8847,7 +8856,7 @@ index 75a8bddde7..344f290fc3 100644
          onOperationCreated,
          markTopicRunning: params.markTopicRunning,
          // From here the run's completion releases the slot and settles the
-@@ -998,5 +1026,33 @@ export const execAgentTurn = async (
+@@ -1020,5 +1048,33 @@ export const execAgentTurn = async (
        },
      ),
    );
@@ -8883,7 +8892,7 @@ index 75a8bddde7..344f290fc3 100644
 +  return result;
  };
 diff --git a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
-index 3c712569e9..471885e924 100644
+index bd46f3f1a9..38813e2403 100644
 --- a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
 @@ -18,7 +18,11 @@ import type {
@@ -8899,7 +8908,7 @@ index 3c712569e9..471885e924 100644
  import debug from 'debug';
  
  import type { AgentModel } from '@/database/models/agent';
-@@ -654,14 +658,21 @@ export const prepareOperation = async (
+@@ -653,14 +657,21 @@ export const prepareOperation = async (
    // gates. manifestMap is intentionally broader for discovery and must not
    // by itself authorize a tool in chat/custom mode or without function calls.
    const historicalActivatedToolIds = extractActivatedToolIdsFromMessages(allMessages) ?? [];
@@ -8924,10 +8933,10 @@ index 3c712569e9..471885e924 100644
        : [];
  
 diff --git a/apps/server/src/services/aiAgent/pipeline/resolveUserMessageParentId.ts b/apps/server/src/services/aiAgent/pipeline/resolveUserMessageParentId.ts
-index 3e7ae946ac..9583b5d2ea 100644
+index adcfb2debf..6e2cca6c0b 100644
 --- a/apps/server/src/services/aiAgent/pipeline/resolveUserMessageParentId.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/resolveUserMessageParentId.ts
-@@ -189,7 +189,7 @@ export const resolveUserMessageParentId = async (
+@@ -173,7 +173,7 @@ export const resolveUserMessageParentId = async (
   * leaf. Indices use the reader's canonical branch space — non-tool children in
   * query order — so `BranchResolver` resolves the same child.
   */
@@ -8997,7 +9006,7 @@ index 0000000000..4571eaf378
 +  });
 +});
 diff --git a/apps/server/src/services/aiAgent/pipeline/turnSetup.ts b/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
-index dc8328470a..22e59b1b9a 100644
+index b51135f138..7b6985cdf7 100644
 --- a/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
 @@ -1,3 +1,4 @@
@@ -9005,7 +9014,7 @@ index dc8328470a..22e59b1b9a 100644
  import { isHeterogeneousAgentModelId, LOADING_FLAT } from '@lobechat/const';
  import type { LobeChatDatabase } from '@lobechat/database';
  import type { HeterogeneousAgentType } from '@lobechat/heterogeneous-agents';
-@@ -27,6 +28,7 @@ import { resolveModelExtendParamsForUser } from '@/server/modules/AgentRuntime/a
+@@ -29,6 +30,7 @@ import { resolveModelExtendParamsForUser } from '@/server/modules/AgentRuntime/a
  import type { AgentConfigWithId } from '@/server/services/agent';
  import { enqueueAgentSignalSourceEvent } from '@/server/services/agentSignal';
  import { shouldSuppressSignal } from '@/server/services/agentSignal/suppressSignal';
@@ -9013,7 +9022,7 @@ index dc8328470a..22e59b1b9a 100644
  import { getScopedOnlineDevices } from '@/server/services/deviceGateway/scopedDevices';
  import { toTitleText } from '@/utils/markdownToTxt';
  
-@@ -114,7 +116,8 @@ export const resolveNewTopicSnapshot = async (
+@@ -117,7 +119,8 @@ export const resolveNewTopicSnapshot = async (
    const provider = overrides?.provider ?? agentConfig.provider!;
    const heterogeneousProvider = agentConfig.agencyConfig?.heterogeneousProvider;
    const heteroType =
@@ -9023,7 +9032,7 @@ index dc8328470a..22e59b1b9a 100644
    const heteroModel = heterogeneousProvider
      ? resolveHeterogeneousProviderTopicModel(heterogeneousProvider)
      : undefined;
-@@ -364,12 +367,16 @@ export const setupTurn = async (
+@@ -393,12 +396,16 @@ export const setupTurn = async (
    const nativeProviderOverride = heterogeneousProvider
      ? heterogeneousModelOverride?.provider
      : providerOverride;
@@ -9040,7 +9049,7 @@ index dc8328470a..22e59b1b9a 100644
      const shareDeviceId = await assertShareHeteroAllowed({
        agencyConfig: agentConfig.agencyConfig,
        db: deps.db,
-@@ -397,6 +404,7 @@ export const setupTurn = async (
+@@ -426,6 +433,7 @@ export const setupTurn = async (
    };
    /** Pin the run to the device a project directory lives on — only it can honour the run. */
    const routeToProjectDirectory = async (directory: { deviceId: string | null }) => {
@@ -9048,7 +9057,7 @@ index dc8328470a..22e59b1b9a 100644
      if (
        agentConfig.agencyConfig?.executionTargetSelectionPolicy === 'fixed' &&
        agentConfig.agencyConfig.boundDeviceId !== directory.deviceId
-@@ -573,19 +581,6 @@ export const setupTurn = async (
+@@ -616,19 +624,6 @@ export const setupTurn = async (
          taskId: operationTaskId,
          topicProjectId: existingTopic?.projectId ?? null,
        });
@@ -9068,7 +9077,7 @@ index dc8328470a..22e59b1b9a 100644
        // Fail-closed guard: a non-share run must never operate on a share-visitor
        // topic. `findById` is ownership-scoped but deliberately does NOT exclude
        // visitor topics (see its JSDoc) — they carry the CREATOR's own userId for
-@@ -614,6 +609,17 @@ export const setupTurn = async (
+@@ -660,6 +655,17 @@ export const setupTurn = async (
            topicId,
          );
        }
@@ -9086,7 +9095,7 @@ index dc8328470a..22e59b1b9a 100644
        // Effort and speed pins live in metadata and are independent of the model
        // pin (a runtime without a model selector can still pin them). They belong
        // to the topic's own agent for the same reason as the model pin.
-@@ -654,6 +660,7 @@ export const setupTurn = async (
+@@ -700,6 +706,7 @@ export const setupTurn = async (
        // A project-directory topic already routed to its directory's device above.
        if (
          !requestedDeviceId &&
@@ -9094,7 +9103,7 @@ index dc8328470a..22e59b1b9a 100644
          !existingTopic?.projectWorkingDirectoryId &&
          topicPinnedDeviceId &&
          !isFixedExecutionTargetSelection &&
-@@ -720,6 +727,16 @@ export const setupTurn = async (
+@@ -766,6 +773,16 @@ export const setupTurn = async (
    // chat) and stops the device list from leaking into the LLM context.
    const { canUseDevice, reason: deviceAccessReason } = resolveDeviceAccessPolicy({
      botContext,
@@ -9111,7 +9120,7 @@ index dc8328470a..22e59b1b9a 100644
      shareVisitor: shareGate ? { canUseDevice: shareGate.canUseDevice } : undefined,
    });
    log(
-@@ -733,7 +750,8 @@ export const setupTurn = async (
+@@ -779,7 +796,8 @@ export const setupTurn = async (
    // the UI), fall back to the legacy `model` field for backwards compatibility
    // (shared with the inbox write guard via `isHeterogeneousAgentModelId`).
    const heteroProviderType = agentConfig.agencyConfig?.heterogeneousProvider?.type;
@@ -14590,10 +14599,10 @@ index 0000000000..226f101ee5
 +  }
 +};
 diff --git a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.interventionAck.test.ts b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.interventionAck.test.ts
-index 9011201b41..8a756947db 100644
+index dea46427cb..a6fceca15e 100644
 --- a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.interventionAck.test.ts
 +++ b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.interventionAck.test.ts
-@@ -234,7 +234,11 @@ describe('HeterogeneousPersistenceHandler — event branch coverage', () => {
+@@ -233,7 +233,11 @@ describe('HeterogeneousPersistenceHandler — event branch coverage', () => {
        const toolMessage = [...h.messages.values()].find(
          (message) => message.tool_call_id === toolCallId,
        );
@@ -14607,7 +14616,7 @@ index 9011201b41..8a756947db 100644
          transition: 'pending',
        });
 diff --git a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.ts b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.ts
-index b3d0323d41..551dea64bb 100644
+index a7e494eae3..7eba7bb264 100644
 --- a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.ts
 +++ b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.ts
 @@ -138,6 +138,10 @@ export class HeterogeneousPersistenceHandler {
@@ -14732,10 +14741,10 @@ index b3d0323d41..551dea64bb 100644
      try {
        if (threadId) {
 diff --git a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/intervention.ts b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/intervention.ts
-index 4aa16413cb..97cefe12d5 100644
+index 96c293dfef..15081074a8 100644
 --- a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/intervention.ts
 +++ b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/intervention.ts
-@@ -195,7 +195,7 @@ export async function applyToolIntervention(
+@@ -203,7 +203,7 @@ export async function applyToolIntervention(
    // Persist before any business side effect. The existing JSON plugin-state
    // column carries only correlation metadata; no schema/migration is needed.
    await deps.messageModel.updateMessagePlugin(toolMsgId, {
@@ -14745,7 +14754,7 @@ index 4aa16413cb..97cefe12d5 100644
    await deps.messageModel.updatePluginState(toolMsgId, {
      [HETEROGENEOUS_INTERVENTION_STATE_KEY]: durableState,
 diff --git a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/stateSync.ts b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/stateSync.ts
-index 781fd5632c..339a51742a 100644
+index 51e27dda0d..06c29ccb6a 100644
 --- a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/stateSync.ts
 +++ b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/stateSync.ts
 @@ -61,7 +61,8 @@ export async function loadOrCreateState(
@@ -14770,7 +14779,7 @@ index 781fd5632c..339a51742a 100644
      // Two different fates were collapsed into one refusal here.
      //
      // A marker naming ANOTHER operation means a newer run owns the topic:
-@@ -188,12 +192,16 @@ export async function loadOrCreateState(
+@@ -189,12 +193,16 @@ export async function loadOrCreateState(
      // A sub-agent run in an isolation thread is only in the topic marker while
      // its parent's turn runs (never once a background child outlives it); its
      // seeded assistant message always sits in that thread.
@@ -14789,7 +14798,7 @@ index 781fd5632c..339a51742a 100644
    log(
      'created state for operation %s on topic %s msgId=%s tools=%d restored(content=%d tools=%d)',
      operationId,
-@@ -602,6 +610,11 @@ export async function syncAssistantPointerForAdvancedStep(
+@@ -606,6 +614,11 @@ export async function syncAssistantPointerForAdvancedStep(
    deps: HeterogeneousPersistenceHandlerDeps,
    state: OperationState,
  ): Promise<void> {
@@ -14802,10 +14811,10 @@ index 781fd5632c..339a51742a 100644
    const marker = topic?.metadata?.runningOperation;
    const running =
 diff --git a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/types.ts b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/types.ts
-index 3611f08130..3f0085aa53 100644
+index ae41a77f61..2edfb7b69c 100644
 --- a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/types.ts
 +++ b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/types.ts
-@@ -70,6 +70,9 @@ export interface OperationState {
+@@ -76,6 +76,9 @@ export interface OperationState {
  }
  
  export interface HeterogeneousPersistenceHandlerDeps {
@@ -14815,7 +14824,7 @@ index 3611f08130..3f0085aa53 100644
    /**
     * Liveness probe against the operation row, used only when the topic has lost
     * its `runningOperation` marker: it answers whether this operation is still
-@@ -79,6 +82,10 @@ export interface HeterogeneousPersistenceHandlerDeps {
+@@ -85,6 +88,10 @@ export interface HeterogeneousPersistenceHandlerDeps {
     */
    isOperationLiveOnTopic?: (operationId: string, topicId: string) => Promise<boolean>;
    messageModel: MessageModel;
@@ -14852,10 +14861,10 @@ index 4ec44df01d..1fad49cead 100644
    const originalServiceUserId = process.env.MEMORY_EXTRACTION_HOURLY_TASK_USER_ID;
    const originalQstashToken = process.env.QSTASH_TOKEN;
 diff --git a/apps/server/src/services/memory/userMemory/extract/workflow.ts b/apps/server/src/services/memory/userMemory/extract/workflow.ts
-index cf4139feaa..a2c15c0792 100644
+index ad2986e70e..94d669c49c 100644
 --- a/apps/server/src/services/memory/userMemory/extract/workflow.ts
 +++ b/apps/server/src/services/memory/userMemory/extract/workflow.ts
-@@ -54,6 +54,9 @@ const getProcessUserTopicsFlowControl = (): FlowControl => {
+@@ -55,6 +55,9 @@ const getProcessUserTopicsFlowControl = (): FlowControl => {
  const buildHourlyChildWorkflowRunId = (entryWorkflowRunId: string) =>
    `memory-user-memory-hourly-${entryWorkflowRunId.replaceAll(/[^\w-]/g, '_')}`;
  
@@ -14865,7 +14874,7 @@ index cf4139feaa..a2c15c0792 100644
  const getWorkflowUrl = (path: string, baseUrl: string) => {
    const url = new URL(path, baseUrl);
  
-@@ -248,7 +251,7 @@ export class MemoryExtractionWorkflowService {
+@@ -249,7 +252,7 @@ export class MemoryExtractionWorkflowService {
      return this.getClient().trigger({
        body: payload,
        flowControl: {
@@ -14874,7 +14883,7 @@ index cf4139feaa..a2c15c0792 100644
          // NOTICE: Each process-topics workflow currently invokes topic workflows sequentially.
          // Parallelism 20 therefore bounds each user's active topic extraction workflows to 20.
          // If process-topics changes back to parallel per-topic invoke, divide this number by
-@@ -277,7 +280,7 @@ export class MemoryExtractionWorkflowService {
+@@ -278,7 +281,7 @@ export class MemoryExtractionWorkflowService {
        // monopolize extraction. Serve-side flow control (processTopicWorkflowOptions) additionally
        // keeps this workflow's own step-continuation messages out of the shared "$" (unbound) bucket.
        flowControl: {
@@ -14883,7 +14892,7 @@ index cf4139feaa..a2c15c0792 100644
          parallelism: 5,
        } satisfies FlowControl,
        headers: options?.extraHeaders,
-@@ -320,7 +323,7 @@ export class MemoryExtractionWorkflowService {
+@@ -321,7 +324,7 @@ export class MemoryExtractionWorkflowService {
      return this.getClient().trigger({
        body: { hourlyTaskId: options?.hourlyTaskId, userIds: [userId] },
        flowControl: {
@@ -14893,10 +14902,10 @@ index cf4139feaa..a2c15c0792 100644
        } satisfies FlowControl,
        headers: options?.extraHeaders,
 diff --git a/docs/development/database-schema.dbml b/docs/development/database-schema.dbml
-index 16668d4cb8..ca4149fa73 100644
+index 6c35db9fa4..5d6344bcb8 100644
 --- a/docs/development/database-schema.dbml
 +++ b/docs/development/database-schema.dbml
-@@ -2078,6 +2078,87 @@ table chat_groups_agents {
+@@ -2117,6 +2117,87 @@ table chat_groups_agents {
    }
  }
  
@@ -14985,10 +14994,10 @@ index 16668d4cb8..ca4149fa73 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index d10f6cfe57..7b744ddfd1 100644
+index 3bf47b8175..dd6ff6f557 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
-@@ -194,6 +194,71 @@
+@@ -212,6 +212,71 @@
    "claudeCodeInstallGuide.menuNotification.title": "Claude Code CLI not found",
    "claudeCodeInstallGuide.reason": "LobeHub could not start Claude Code: {{message}}",
    "claudeCodeInstallGuide.title": "Install Claude Code CLI",
@@ -15061,7 +15070,7 @@ index d10f6cfe57..7b744ddfd1 100644
    "cliAuthGuide.actions.openCloudCredentials": "Update cloud token",
    "cliAuthGuide.actions.openDocs": "Open sign-in guide",
 diff --git a/locales/en-US/providers.json b/locales/en-US/providers.json
-index aa200df81e..f30df41a64 100644
+index b8fd883423..f5e8f52da0 100644
 --- a/locales/en-US/providers.json
 +++ b/locales/en-US/providers.json
 @@ -14,6 +14,7 @@
@@ -15073,10 +15082,10 @@ index aa200df81e..f30df41a64 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index be0edc584f..467ec82e21 100644
+index 936953ab13..a8c6e12a9e 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
-@@ -194,6 +194,71 @@
+@@ -212,6 +212,71 @@
    "claudeCodeInstallGuide.menuNotification.title": "未找到 Claude Code CLI",
    "claudeCodeInstallGuide.reason": "LobeHub 无法启动 Claude Code：{{message}}",
    "claudeCodeInstallGuide.title": "安装 Claude Code CLI",
@@ -15149,7 +15158,7 @@ index be0edc584f..467ec82e21 100644
    "cliAuthGuide.actions.openCloudCredentials": "更新云端 Token",
    "cliAuthGuide.actions.openDocs": "打开登录指南",
 diff --git a/locales/zh-CN/providers.json b/locales/zh-CN/providers.json
-index af6d184033..a219c8e88a 100644
+index 7a7a551c8e..793ca0aec0 100644
 --- a/locales/zh-CN/providers.json
 +++ b/locales/zh-CN/providers.json
 @@ -14,6 +14,7 @@
@@ -15263,7 +15272,7 @@ index 5f04a2a1ad..91b5c0af65 100644
          // subscription — only THIS op's terminal (or one with no operationId,
          // legacy gateway) is terminal here. Mirrors v1 exactly.
 diff --git a/packages/agent-runtime/src/agents/GeneralChatAgent.ts b/packages/agent-runtime/src/agents/GeneralChatAgent.ts
-index 003382406f..445f2e3302 100644
+index 6a1145ed3a..71c07b2ea9 100644
 --- a/packages/agent-runtime/src/agents/GeneralChatAgent.ts
 +++ b/packages/agent-runtime/src/agents/GeneralChatAgent.ts
 @@ -189,7 +189,7 @@ export class GeneralChatAgent implements Agent {
@@ -17274,7 +17283,7 @@ index fbe3f55fc4..2f94016164 100644
      ),
    });
 diff --git a/packages/database/src/models/user.ts b/packages/database/src/models/user.ts
-index 080404ed58..8394672c31 100644
+index c66d24a908..a4d88fd95a 100644
 --- a/packages/database/src/models/user.ts
 +++ b/packages/database/src/models/user.ts
 @@ -104,6 +104,29 @@ interface LastActiveAtTransition {
@@ -17307,7 +17316,7 @@ index 080404ed58..8394672c31 100644
  export class UserModel {
    private userId: string;
    private db: LobeChatDatabase;
-@@ -1032,12 +1055,7 @@ export class UserModel {
+@@ -1034,12 +1057,7 @@ export class UserModel {
      db: LobeChatDatabase,
      options: ListUsersForMemoryExtractorOptions = {},
    ) => {
@@ -17321,7 +17330,7 @@ index 080404ed58..8394672c31 100644
  
      const whitelistCondition =
        options.whitelist && options.whitelist.length > 0
-@@ -1049,7 +1067,7 @@ export class UserModel {
+@@ -1051,7 +1069,7 @@ export class UserModel {
      return db.query.users.findMany({
        columns: { createdAt: true, id: true },
        limit: options.limit,
@@ -17330,7 +17339,7 @@ index 080404ed58..8394672c31 100644
        where,
      });
    };
-@@ -1058,12 +1076,7 @@ export class UserModel {
+@@ -1060,12 +1078,7 @@ export class UserModel {
      db: LobeChatDatabase,
      options: ListUsersForHourlyMemoryExtractorOptions = {},
    ) => {
@@ -17344,7 +17353,7 @@ index 080404ed58..8394672c31 100644
  
      const whitelistCondition =
        options.whitelist && options.whitelist.length > 0
-@@ -1102,7 +1115,7 @@ export class UserModel {
+@@ -1104,7 +1117,7 @@ export class UserModel {
            hasChattedTopicCondition,
          ),
        )
@@ -18022,19 +18031,19 @@ index 0000000000..c6c475396e
 +  });
 +});
 diff --git a/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.ts b/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.ts
-index 1ee679d17b..aa8d0c1718 100644
+index e7116ae833..43ffa115c9 100644
 --- a/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.ts
 +++ b/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.ts
-@@ -14,6 +14,8 @@ import {
-   ASK_USER_TOOL_NAME,
+@@ -16,6 +16,8 @@ import {
    DEFAULT_ASK_USER_TIMEOUT_MS,
  } from '../askUser/constants';
+ import { type CallerToolBridge, formatCallerToolResult } from './CallerToolBridge';
 +import type { McpOperationOptions, PreparedMcpOperationTool } from './operationTools';
 +import { prepareMcpOperationTools } from './operationTools';
  
  /**
   * Mirrors CC's built-in `AskUserQuestion` schema. CC's schema:
-@@ -57,6 +59,7 @@ export interface McpToolResult {
+@@ -59,6 +61,7 @@ export interface McpToolResult {
      { text: string; type: 'text' } | { data: string; mimeType: string; type: 'image' }
    >;
    isError?: boolean;
@@ -18042,17 +18051,21 @@ index 1ee679d17b..aa8d0c1718 100644
  }
  
  /**
-@@ -98,6 +101,9 @@ export interface LobeBuiltinMcpServerOptions {
- 
- interface RegisteredOperation {
-   bridge: AskUserBridge;
+@@ -103,9 +106,12 @@ interface RegisteredOperation {
+   builtinTools?: HeteroBuiltinTools;
+   callerToolBridge?: CallerToolBridge;
+   callerTools?: HeteroCallerTool[];
 +  includeAskUser: boolean;
 +  resolveToolCallId?: McpOperationOptions['resolveToolCallId'];
 +  tools?: PreparedMcpOperationTool[];
  }
  
- interface SessionEntry {
-@@ -169,7 +175,7 @@ export class LobeBuiltinMcpServer {
+-export interface RegisterOperationOptions {
++export interface RegisterOperationOptions extends McpOperationOptions {
+   builtinTools?: HeteroBuiltinTools;
+   callerToolBridge?: CallerToolBridge;
+   callerTools?: HeteroCallerTool[];
+@@ -180,7 +186,7 @@ export class LobeBuiltinMcpServer {
      const httpServer = http.createServer(async (req, res) => {
        // Only the `/mcp` path is part of our contract. Anything else is
        // either a misroute or a probe — answer with 404 so it's loud.
@@ -18061,7 +18074,7 @@ index 1ee679d17b..aa8d0c1718 100644
          res.writeHead(404, { 'content-type': 'text/plain' });
          res.end('Not Found');
          return;
-@@ -182,6 +188,21 @@ export class LobeBuiltinMcpServer {
+@@ -193,6 +199,21 @@ export class LobeBuiltinMcpServer {
        const parsed = new URL(req.url, 'http://127.0.0.1');
        const opId = parsed.searchParams.get('op') ?? undefined;
  
@@ -18083,16 +18096,10 @@ index 1ee679d17b..aa8d0c1718 100644
        // The MCP transport reads from req directly. We only need to extract
        // the JSON body for POST requests so it can be passed in.
        let body: unknown;
-@@ -255,12 +276,26 @@ export class LobeBuiltinMcpServer {
-    * `--mcp-config`-ready URL. The caller spawns CC pointing at this URL
-    * and merges `bridge.events()` into the producer's outbound stream.
-    */
--  registerOperation(operationId: string, bridge?: AskUserBridge): AskUserBridge {
-+  registerOperation(
-+    operationId: string,
-+    bridge?: AskUserBridge,
-+    options: McpOperationOptions = {},
-+  ): AskUserBridge {
+@@ -271,11 +292,24 @@ export class LobeBuiltinMcpServer {
+     bridge?: AskUserBridge,
+     options: RegisterOperationOptions = {},
+   ): AskUserBridge {
 +    if (!operationId.trim()) throw new Error('MCP operation id must not be empty');
      if (this.operations.has(operationId)) {
        throw new Error(`LobeBuiltinMcpServer: operation already registered: ${operationId}`);
@@ -18102,9 +18109,12 @@ index 1ee679d17b..aa8d0c1718 100644
 +      ? prepareMcpOperationTools(options.tools, includeAskUser, options.onInvalidTool)
 +      : undefined;
      const created = bridge ?? new AskUserBridge(operationId);
--    this.operations.set(operationId, { bridge: created });
+-    this.operations.set(operationId, { bridge: created, ...options });
 +    this.operations.set(operationId, {
 +      bridge: created,
++      builtinTools: options.builtinTools,
++      callerToolBridge: options.callerToolBridge,
++      callerTools: options.callerTools,
 +      includeAskUser,
 +      resolveToolCallId: options.resolveToolCallId,
 +      tools,
@@ -18112,7 +18122,7 @@ index 1ee679d17b..aa8d0c1718 100644
      return created;
    }
  
-@@ -271,7 +306,14 @@ export class LobeBuiltinMcpServer {
+@@ -287,7 +321,14 @@ export class LobeBuiltinMcpServer {
      this.operations.delete(operationId);
      // Drop the reverse mapping for any sessions that were bound to this op.
      for (const [sid, oid] of this.sessionIdToOpId) {
@@ -18128,7 +18138,7 @@ index 1ee679d17b..aa8d0c1718 100644
      }
    }
  
-@@ -311,16 +353,19 @@ export class LobeBuiltinMcpServer {
+@@ -327,16 +368,19 @@ export class LobeBuiltinMcpServer {
      body: unknown,
    ): Promise<NodeStreamableHTTPServerTransport | undefined> {
      const sessionId = (req.headers['mcp-session-id'] as string | undefined) ?? undefined;
@@ -18150,7 +18160,7 @@ index 1ee679d17b..aa8d0c1718 100644
      }
  
      return undefined;
-@@ -332,13 +377,20 @@ export class LobeBuiltinMcpServer {
+@@ -348,19 +392,24 @@ export class LobeBuiltinMcpServer {
     * the `onsessioninitialized` callback, so every subsequent request
     * tagged with that sessionId routes back here without reconstruction.
     */
@@ -18163,18 +18173,26 @@ index 1ee679d17b..aa8d0c1718 100644
        { name: ASK_USER_MCP_SERVER_NAME, version: '1.0.0' },
        { capabilities: { tools: {} } },
      );
--    this.registerAskUserTool(mcp);
--    for (const tool of this.options.extraTools ?? []) this.registerExtraTool(mcp, tool);
-+    if (operation.includeAskUser) this.registerAskUserTool(mcp);
+-    const op = this.operations.get(this.opIdContext.getStore() ?? '');
+-    if (op?.builtinTools !== 'none') {
+-      this.registerAskUserTool(mcp);
++    const includeBuiltins = operation.builtinTools !== 'none';
++    if (includeBuiltins && operation.includeAskUser) this.registerAskUserTool(mcp);
 +    if (operation.tools) {
 +      for (const tool of operation.tools) this.registerOperationTool(mcp, tool, operation);
-+    } else {
-+      for (const tool of this.options.extraTools ?? []) this.registerExtraTool(mcp, tool);
-+    }
++    } else if (includeBuiltins) {
+       for (const tool of this.options.extraTools ?? []) this.registerExtraTool(mcp, tool);
+     }
+-    if (op?.callerToolBridge) {
+-      for (const tool of op.callerTools ?? [])
+-        this.registerCallerTool(mcp, op.callerToolBridge, tool);
++    if (operation.callerToolBridge) {
++      for (const tool of operation.callerTools ?? [])
++        this.registerCallerTool(mcp, operation.callerToolBridge, tool);
+     }
  
      const transport: NodeStreamableHTTPServerTransport = new NodeStreamableHTTPServerTransport({
-       onsessionclosed: (sessionId: string) => {
-@@ -346,18 +398,18 @@ export class LobeBuiltinMcpServer {
+@@ -369,18 +418,18 @@ export class LobeBuiltinMcpServer {
          this.sessionIdToOpId.delete(sessionId);
        },
        onsessioninitialized: (sessionId: string) => {
@@ -18200,7 +18218,7 @@ index 1ee679d17b..aa8d0c1718 100644
      return transport;
    }
  
-@@ -376,7 +428,7 @@ export class LobeBuiltinMcpServer {
+@@ -399,7 +448,7 @@ export class LobeBuiltinMcpServer {
        async (args, ctx) => {
          const sessionId = ctx.sessionId;
          const operationId = sessionId ? this.sessionIdToOpId.get(sessionId) : undefined;
@@ -18209,7 +18227,7 @@ index 1ee679d17b..aa8d0c1718 100644
            return errorResult(
              "Missing 'op' query parameter on MCP server URL — producer should append ?op=<operationId>",
            );
-@@ -390,6 +442,67 @@ export class LobeBuiltinMcpServer {
+@@ -462,6 +511,67 @@ export class LobeBuiltinMcpServer {
      );
    }
  
@@ -18277,7 +18295,7 @@ index 1ee679d17b..aa8d0c1718 100644
    private registerAskUserTool(mcp: McpServer) {
      mcp.registerTool(
        ASK_USER_TOOL_NAME,
-@@ -424,6 +537,9 @@ export class LobeBuiltinMcpServer {
+@@ -496,6 +606,9 @@ export class LobeBuiltinMcpServer {
          // existing tool message on the renderer side. Without this the
          // renderer can't tie the intervention card to its tool bubble.
          const toolCallId = typeof ccToolUseId === 'string' ? ccToolUseId : undefined;
@@ -18288,10 +18306,10 @@ index 1ee679d17b..aa8d0c1718 100644
          // SSE keepalive: every progressIntervalMs send a progress
          // notification so CC's transport doesn't time out on long waits.
 diff --git a/packages/heterogeneous-agents/src/builtinMcp/index.ts b/packages/heterogeneous-agents/src/builtinMcp/index.ts
-index 2ad32892fc..a004973cf2 100644
+index 7d016c8534..ad5946c474 100644
 --- a/packages/heterogeneous-agents/src/builtinMcp/index.ts
 +++ b/packages/heterogeneous-agents/src/builtinMcp/index.ts
-@@ -22,3 +22,8 @@ export {
+@@ -32,3 +32,8 @@ export {
    type LobeHubToolPort,
    type LobeHubToolSearchResult,
  } from './lobehubTools';
@@ -18827,7 +18845,7 @@ index 0000000000..e9ec663aec
 +
 +export const ASSISTANT_ISOLATION_ARGS = ['--setting-sources', '', '--strict-mcp-config'] as const;
 diff --git a/packages/heterogeneous-agents/src/spawn/index.ts b/packages/heterogeneous-agents/src/spawn/index.ts
-index 3eacc16214..5dfbad8e22 100644
+index c0207e0976..f64cf415ed 100644
 --- a/packages/heterogeneous-agents/src/spawn/index.ts
 +++ b/packages/heterogeneous-agents/src/spawn/index.ts
 @@ -24,6 +24,10 @@ export {
@@ -18847,8 +18865,8 @@ index 3eacc16214..5dfbad8e22 100644
  export { AMP_BASE_ARGS } from '../adapters/amp/runtime';
 +export { buildAssistantEnvironment } from './assistantIntegration';
  export {
-   buildClaudeCodeDirectEnv,
-   type BuildClaudeCodeDirectEnvInput,
+   CANCEL_QUEUED_MESSAGE_ANSWER_TIMEOUT_MS,
+   cancelClaudeCodeQueuedMessage,
 diff --git a/packages/heterogeneous-agents/src/spawn/spawnAgent.assistant.test.ts b/packages/heterogeneous-agents/src/spawn/spawnAgent.assistant.test.ts
 new file mode 100644
 index 0000000000..38d6f30f24
@@ -19129,10 +19147,10 @@ index 0000000000..3bba683e57
 +  });
 +});
 diff --git a/packages/heterogeneous-agents/src/spawn/spawnAgent.ts b/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
-index 3fdc5d46d2..b38f5708ab 100644
+index 2156154b51..2a129b2a18 100644
 --- a/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
 +++ b/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
-@@ -43,6 +43,11 @@ import {
+@@ -45,6 +45,11 @@ import {
    spawnTraeAcpAgent,
  } from '../core/acp/spawnAgent';
  import { AgentStreamPipeline, type UploadHeterogeneousImage } from './agentStreamPipeline';
@@ -19144,8 +19162,8 @@ index 3fdc5d46d2..b38f5708ab 100644
  import { resolveCliSpawnPlan } from './cliSpawn';
  import type { AgentPromptInput, BuildAgentInputOptions } from './input';
  import { buildAgentInput } from './input';
-@@ -74,7 +79,14 @@ export interface SpawnAgentOptions {
-   cwd?: string;
+@@ -82,7 +87,14 @@ export interface SpawnAgentOptions {
+   denyToolPermissions?: boolean;
    /** Create a dedicated Unix process group. Disable beneath a detached wrapper. */
    detached?: boolean;
 -  /** Extra environment variables merged on top of `process.env`. */
@@ -19160,7 +19178,7 @@ index 3fdc5d46d2..b38f5708ab 100644
    env?: Record<string, string>;
    /** Extra CLI arguments appended after the agent's preset flags. */
    extraArgs?: string[];
-@@ -85,6 +97,8 @@ export interface SpawnAgentOptions {
+@@ -93,6 +105,8 @@ export interface SpawnAgentOptions {
     * connected client renders live token streaming.
     */
    includePartialMessages?: boolean;
@@ -19169,7 +19187,7 @@ index 3fdc5d46d2..b38f5708ab 100644
    /** Initial model selected through the agent protocol after session setup (Droid/TRAE ACP). */
    initialModel?: string;
    /**
-@@ -93,6 +107,20 @@ export interface SpawnAgentOptions {
+@@ -101,6 +115,20 @@ export interface SpawnAgentOptions {
     * plain string this is unused.
     */
    inputOptions?: BuildAgentInputOptions;
@@ -19190,7 +19208,7 @@ index 3fdc5d46d2..b38f5708ab 100644
    /**
     * (Claude Code only) Keep stdin open while the session can still use input,
     * exposing `sendUserMessage` / `interruptTurn` on the handle. Runtime end is
-@@ -208,6 +236,12 @@ export interface SpawnAgentHandle {
+@@ -216,6 +244,12 @@ export interface SpawnAgentHandle {
     * message as a new turn instead.
     */
    sendUserMessage?: (prompt: AgentPromptInput, options?: { uuid?: string }) => Promise<boolean>;
@@ -19203,7 +19221,7 @@ index 3fdc5d46d2..b38f5708ab 100644
    /**
     * The agent's native session id, extracted from the `system:init` event.
     * Available after the `events` async iterable has been fully consumed.
-@@ -341,6 +375,35 @@ const stopStartedProcess = async (
+@@ -349,6 +383,35 @@ const stopStartedProcess = async (
   * child already started for it.
   */
  export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgentHandle> => {
@@ -19239,7 +19257,7 @@ index 3fdc5d46d2..b38f5708ab 100644
    if (options.agentType === 'trae') return spawnTraeAcpAgent(options);
  
    const command = resolveHeterogeneousAgentCommand(options.agentType, options.command);
-@@ -371,7 +434,7 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
+@@ -379,7 +442,7 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
    // other conversation is not answering it.
    const runtime = getHarnessRuntime(options.agentType);
    const lobeHubCli =
@@ -19248,7 +19266,7 @@ index 3fdc5d46d2..b38f5708ab 100644
        ? await runtime.prepareConversationInput(options.prompt, {
            extraArgs: options.extraArgs ?? [],
            resumed: Boolean(options.resumeSessionId),
-@@ -405,11 +468,6 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
+@@ -413,11 +476,6 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
      ...promptPlan,
      args: [...lobeHubCli.args, ...(systemPrompt?.args ?? []), ...promptPlan.args],
    };
@@ -19260,7 +19278,7 @@ index 3fdc5d46d2..b38f5708ab 100644
    // Codex builds each shell command's env from `[shell_environment_policy]`,
    // not from its own process env, so a user's `inherit = "core"` strips the
    // run context `lh` needs. Forward it as `shell_environment_policy.set.*`
-@@ -450,6 +508,8 @@ const spawnCliAgent = async (
+@@ -458,6 +516,8 @@ const spawnCliAgent = async (
    // Without, a picked mode still applies and fails closed (never bypass).
    const permissionMode = options.agentType === 'claude-code' ? options.permissionMode : undefined;
    const permissionPrompts = claudeLiveInput && !!options.askUserBridge;
@@ -19269,7 +19287,7 @@ index 3fdc5d46d2..b38f5708ab 100644
    const args = getHarnessArgsBuilder(options.agentType)({
      configArgs:
        options.agentType === 'codex'
-@@ -458,6 +518,7 @@ const spawnCliAgent = async (
+@@ -466,6 +526,7 @@ const spawnCliAgent = async (
      extraArgs: options.extraArgs ?? [],
      includePartialMessages: options.includePartialMessages ?? false,
      inputArgs: inputPlan.args,
@@ -19277,7 +19295,7 @@ index 3fdc5d46d2..b38f5708ab 100644
      liveInput: claudeLiveInput,
      permissionMode,
      permissionPrompts,
-@@ -678,26 +739,30 @@ const spawnCliAgent = async (
+@@ -689,26 +750,30 @@ const spawnCliAgent = async (
    // Wait for the images only now that stdout is read: when the child exits,
    // Node drains its unread stdio, so output (and the `end` that finishes
    // `events`) the listeners above were not there for is gone.
@@ -19323,7 +19341,7 @@ index 3fdc5d46d2..b38f5708ab 100644
      // The prompt can land in the same tick as the cancel; the race above
      // would then have picked the prompt.
      if (options.signal?.aborted) throw options.signal.reason ?? new Error('Agent start-up aborted');
-@@ -709,7 +774,10 @@ const spawnCliAgent = async (
+@@ -720,7 +785,10 @@ const spawnCliAgent = async (
      await stopStartedProcess(proc, exit, detached);
      throw error;
    }
@@ -19335,7 +19353,7 @@ index 3fdc5d46d2..b38f5708ab 100644
      // Exited before its input was ready; the handle reports how.
    } else if (claudeLive) {
      claudeLive.send(stdinPayload);
-@@ -781,6 +849,24 @@ const spawnCliAgent = async (
+@@ -792,6 +860,24 @@ const spawnCliAgent = async (
        return pipeline.sessionId;
      },
      stderr,
@@ -19361,7 +19379,7 @@ index 3fdc5d46d2..b38f5708ab 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index 2e2ded1173..6c4f2ba0ef 100644
+index c9ae308352..e20116a9ef 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
 @@ -26,6 +26,90 @@ export default {
@@ -19950,10 +19968,10 @@ index 0000000000..b8cae3b308
 +  toolCallId: string;
 +}
 diff --git a/packages/types/src/index.ts b/packages/types/src/index.ts
-index 14f88936eb..82c7e1ffdd 100644
+index 4bf47231c8..d4daefc1b6 100644
 --- a/packages/types/src/index.ts
 +++ b/packages/types/src/index.ts
-@@ -15,6 +15,7 @@ export * from './aiChat';
+@@ -16,6 +16,7 @@ export * from './aiChat';
  export * from './aiProvider';
  export * from './apiKey';
  export * from './artifact';
@@ -19961,7 +19979,7 @@ index 14f88936eb..82c7e1ffdd 100644
  export * from './asyncTask';
  export * from './auth';
  export * from './brief';
-@@ -33,6 +34,7 @@ export * from './channelRunTopic';
+@@ -34,6 +35,7 @@ export * from './channelRunTopic';
  export * from './channelVoice';
  export * from './chunk';
  export * from './contact';
@@ -19970,7 +19988,7 @@ index 14f88936eb..82c7e1ffdd 100644
  export * from './creds';
  export * from './dashboard';
 diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
-index 3da461e59d..fd9cdc58c9 100644
+index 6f83c5ee7c..2e0db92438 100644
 --- a/pnpm-workspace.yaml
 +++ b/pnpm-workspace.yaml
 @@ -24,6 +24,7 @@ packages:
@@ -20003,10 +20021,10 @@ index 23223e1642..11c52d62a3 100644
                value={{ model: merged.model, provider: merged.provider ?? undefined }}
                onChange={handleModelChange}
 diff --git a/src/features/ChatInput/ActionBar/Model/index.tsx b/src/features/ChatInput/ActionBar/Model/index.tsx
-index e531d4ea84..362e544609 100644
+index e793ad3cb6..ef7d695d71 100644
 --- a/src/features/ChatInput/ActionBar/Model/index.tsx
 +++ b/src/features/ChatInput/ActionBar/Model/index.tsx
-@@ -8,6 +8,8 @@ import { useAgentShareSupported } from '@/business/client/useAgentShareSupported
+@@ -10,6 +10,8 @@ import { useAgentShareSupported } from '@/business/client/useAgentShareSupported
  import { SkeletonBar } from '@/components/Skeleton';
  import ModelSwitchPanel from '@/features/ModelSwitchPanel';
  import { resolveModelDisabledReason } from '@/features/ModelSwitchPanel/utils';
@@ -20015,7 +20033,7 @@ index e531d4ea84..362e544609 100644
  import { useEnabledChatModels } from '@/hooks/useEnabledChatModels';
  import { useAgentStore } from '@/store/agent';
  import { agentByIdSelectors } from '@/store/agent/selectors';
-@@ -41,20 +43,37 @@ const ModelSwitch = memo(() => {
+@@ -53,20 +55,37 @@ const ModelSwitch = memo(() => {
      agentByIdSelectors.isAgentShareModelRestrictionExemptById(agentId),
    );
    const chatModels = useEnabledChatModels();
@@ -22229,7 +22247,7 @@ index d358538f16..4dd124d344 100644
 +    : createElement(LobeProviderCombine, props),
 +);
 diff --git a/src/libs/swr/keys.ts b/src/libs/swr/keys.ts
-index 7baee8b783..6b917f5588 100644
+index d17306102e..320a306da1 100644
 --- a/src/libs/swr/keys.ts
 +++ b/src/libs/swr/keys.ts
 @@ -60,6 +60,10 @@ export const channelKeys = {
@@ -22244,11 +22262,11 @@ index 7baee8b783..6b917f5588 100644
  export interface MessageListQueryContext {
    agentId?: string | null;
 diff --git a/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx b/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
-index 26caac9449..e7b04ea968 100644
+index 70150a9580..eb978f3c66 100644
 --- a/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
 +++ b/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
-@@ -19,6 +19,8 @@ import { FORM_STYLE } from '@/const/layoutTokens';
- import AgentDriverSelect from '@/features/AgentDriver';
+@@ -25,6 +25,8 @@ import HeteroDefaultSelection, {
+ } from '@/features/HeterogeneousAgent/DefaultSelection';
  import ReasoningEffortSelect from '@/features/ModelSelect/ReasoningEffortSelect';
  import ModelSwitchPanel from '@/features/ModelSwitchPanel';
 +import { claudeCodeAvailabilityNotice } from '@/hooks/claudeCodeModels';
@@ -22256,7 +22274,7 @@ index 26caac9449..e7b04ea968 100644
  import { useEnabledChatModels } from '@/hooks/useEnabledChatModels';
  import { usePermission } from '@/hooks/usePermission';
  import { useAgentStore } from '@/store/agent';
-@@ -37,17 +39,29 @@ const EngineEditor = memo(() => {
+@@ -43,17 +45,29 @@ const EngineEditor = memo(() => {
    const shareModelExempt = useAgentStore(
      agentByIdSelectors.isAgentShareModelRestrictionExemptById(agentId),
    );
@@ -22291,7 +22309,7 @@ index 26caac9449..e7b04ea968 100644
    const heterogeneousProvider = config?.agencyConfig?.heterogeneousProvider;
    const driverName = heterogeneousProvider
      ? HETEROGENEOUS_TYPE_LABELS[heterogeneousProvider.type]
-@@ -102,7 +116,7 @@ const EngineEditor = memo(() => {
+@@ -195,7 +209,7 @@ const EngineEditor = memo(() => {
                        placement={'bottomRight'}
                        provider={config?.provider}
                        notice={
@@ -22300,7 +22318,7 @@ index 26caac9449..e7b04ea968 100644
                            <Alert
                              showIcon
                              title={t('share.settings.modelRestriction.title', { ns: 'agent' })}
-@@ -111,7 +125,13 @@ const EngineEditor = memo(() => {
+@@ -204,7 +218,13 @@ const EngineEditor = memo(() => {
                                ns: 'agent',
                              })}
                            />
@@ -22315,7 +22333,7 @@ index 26caac9449..e7b04ea968 100644
                        }
                        onModelChange={async (value) => {
                          if (canEdit) await updateAgentConfigById(agentId, value);
-@@ -119,7 +139,7 @@ const EngineEditor = memo(() => {
+@@ -212,7 +232,7 @@ const EngineEditor = memo(() => {
                      >
                        <Button disabled={!canEdit}>
                          <ModelIcon model={config?.model} size={ICON_SIZE.xl} />
@@ -22793,7 +22811,7 @@ index 9274a3b126..9aa07f4897 100644
      // A cold/GC'd run still uses the card's captured context, never the active tab.
      const operationAlive = !!operation;
 diff --git a/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts b/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts
-index cd714d45c2..4adfb435b2 100644
+index 770a7909d9..56c982f367 100644
 --- a/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts
 +++ b/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts
 @@ -64,6 +64,7 @@ import {
@@ -22804,7 +22822,7 @@ index cd714d45c2..4adfb435b2 100644
  import { buildRunLifecycle } from '@/store/chat/slices/agentRun/actions/lifecycle/buildRunLifecycle';
  import {
    drainQueuedTurn,
-@@ -436,10 +437,11 @@ export class ConversationLifecycleActionImpl {
+@@ -437,10 +438,11 @@ export class ConversationLifecycleActionImpl {
      let { agencyConfig } = topicBinding;
      const isGatewayMode =
        this.#get().isGatewayModeEnabled(agentId) || pageConversationNeedsGateway(context);
@@ -22817,7 +22835,7 @@ index cd714d45c2..4adfb435b2 100644
        context,
        directMentionRoute: !!directMentionRoute && !(agentId === ownerAgentId && firstSendWorktree),
        isGatewayMode,
-@@ -452,15 +454,13 @@ export class ConversationLifecycleActionImpl {
+@@ -453,15 +455,13 @@ export class ConversationLifecycleActionImpl {
      const { inheritedTopic, newTopicProject, stagedDirectory, stagedProjectId } = projectRun;
      if (stagedDirectory) consumePendingTopicRepos(ownerAgentId); // a cloud repo pick conflicts
  
@@ -22840,7 +22858,7 @@ index cd714d45c2..4adfb435b2 100644
      const runtimeType = selectRuntimeType({
        boundDeviceId: agencyConfig?.boundDeviceId,
        executionTarget: agencyConfig?.executionTarget,
-@@ -471,6 +471,7 @@ export class ConversationLifecycleActionImpl {
+@@ -472,6 +472,7 @@ export class ConversationLifecycleActionImpl {
        // started server-side via runTask) pass `forceRuntime` to override
        // the agent's local/cloud preference.
        parentRuntime: forceRuntime,
@@ -22849,10 +22867,10 @@ index cd714d45c2..4adfb435b2 100644
      });
  
 diff --git a/src/store/chat/slices/agentRun/actions/entries/gatewayResume.ts b/src/store/chat/slices/agentRun/actions/entries/gatewayResume.ts
-index f02e8ca53e..7be231b234 100644
+index 04cc881e76..4dfa1b07fb 100644
 --- a/src/store/chat/slices/agentRun/actions/entries/gatewayResume.ts
 +++ b/src/store/chat/slices/agentRun/actions/entries/gatewayResume.ts
-@@ -20,6 +20,7 @@ import { useUserStore } from '@/store/user';
+@@ -24,6 +24,7 @@ import { useUserStore } from '@/store/user';
  import { userProfileSelectors } from '@/store/user/selectors';
  
  import { selectRuntimeType } from '../dispatch/agentDispatcher';
@@ -22860,7 +22878,7 @@ index f02e8ca53e..7be231b234 100644
  
  /** A persisted server source survives reloads and changes to the agent's execution target. */
  export const shouldUseGatewayResume = async (
-@@ -93,17 +94,19 @@ export const shouldUseConfiguredGatewayResume = async (
+@@ -100,17 +101,19 @@ export const shouldUseConfiguredGatewayResume = async (
      getElectronStoreState().gatewayDeviceInfo?.deviceId,
    );
    const isGatewayMode = get().isGatewayModeEnabled(agentId);
