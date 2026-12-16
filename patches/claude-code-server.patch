@@ -8138,7 +8138,7 @@ index 0000000000..c74f6d678f
 +  }),
 +});
 diff --git a/apps/server/src/routers/lambda/index.ts b/apps/server/src/routers/lambda/index.ts
-index f6f6f8e47b..6ab16df70b 100644
+index 82fd7ace7b..b75c950074 100644
 --- a/apps/server/src/routers/lambda/index.ts
 +++ b/apps/server/src/routers/lambda/index.ts
 @@ -61,6 +61,7 @@ import { briefRouter } from './brief';
@@ -8149,7 +8149,7 @@ index f6f6f8e47b..6ab16df70b 100644
  import { comfyuiRouter } from './comfyui';
  import { composioRouter } from './composio';
  import { configRouter } from './config';
-@@ -183,6 +184,7 @@ export const lambdaRouter = router({
+@@ -184,6 +185,7 @@ export const lambdaRouter = router({
    auth: authRouter,
    tts: ttsRouter,
    chunk: chunkRouter,
@@ -8191,10 +8191,10 @@ index a1cddb346e..9e33e503b6 100644
          ? deriveAgentInterventionQueueDeduplicationId(operationId, initialStepCount)
          : undefined;
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
-index 9a77c8b3fc..baaf54fa33 100644
+index a79902b518..c36c5c08cc 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
-@@ -247,6 +247,10 @@ export async function executeStep(
+@@ -253,6 +253,10 @@ export async function executeStep(
        }
        stopRunSlotLease = startRunSlotLease(deps.userId, agentState);
  
@@ -8222,10 +8222,10 @@ index 65ee0420f4..b8d5bfc24e 100644
      return computeDeviceContext(this.context, ...args);
    }
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts
-index 5c65b9dcbb..c2cceeb9c4 100644
+index c933ebd0ca..2fbcbf9d3e 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts
-@@ -121,11 +121,43 @@ export async function interruptOperation(
+@@ -130,11 +130,43 @@ export async function interruptOperation(
    operationId: string,
  ): Promise<boolean> {
    const state = await deps.coordinator.loadAgentState(operationId);
@@ -8271,7 +8271,7 @@ index 5c65b9dcbb..c2cceeb9c4 100644
      if (['done', 'error', 'interrupted', 'abandoned'].includes(operation.status)) return true;
  
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts
-index cf2041c5c2..a07d7750f9 100644
+index 5dd19d260d..c8f012afd8 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts
 @@ -1,5 +1,6 @@
@@ -8281,7 +8281,7 @@ index cf2041c5c2..a07d7750f9 100644
  
  import { type OperationCreationParams } from '../types';
  
-@@ -94,6 +95,7 @@ export const buildPreInitState = (
+@@ -95,6 +96,7 @@ export const buildPreInitState = (
      // right after creation once the dispatcher has serialized them.
      host: {
        ...(artboardWorksAccepted === true && { acceptsArtboardWorks: true }),
@@ -8665,7 +8665,7 @@ index c0abcf7353..f0bfdf2885 100644
      request: AgentRunInitRequest;
      state: AgentState;
 diff --git a/apps/server/src/services/aiAgent/pipeline/deferredInit.ts b/apps/server/src/services/aiAgent/pipeline/deferredInit.ts
-index 8d4fe4cca5..af36b6aa98 100644
+index bbdef4b34a..d1d6302470 100644
 --- a/apps/server/src/services/aiAgent/pipeline/deferredInit.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/deferredInit.ts
 @@ -166,9 +166,15 @@ export const runDeferredOperationInit = async (
@@ -8741,7 +8741,7 @@ index 8d4fe4cca5..af36b6aa98 100644
    const { discovery, initialContext, prep } = await traceSendStage('operation_init', () =>
      runOperationInit(
 diff --git a/apps/server/src/services/aiAgent/pipeline/execTurn.ts b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
-index a5d2702124..a2446e1212 100644
+index fd7afc41c4..f48eff3c7d 100644
 --- a/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 @@ -9,6 +9,7 @@ import type {
@@ -8749,13 +8749,13 @@ index a5d2702124..a2446e1212 100644
    UserInterventionConfig,
  } from '@lobechat/types';
 +import { resolveWorkerHarness } from '@lobechat/types';
- import {
-   agentShareFileAccessScope,
-   ordinaryFileAccessScope,
-@@ -33,6 +34,11 @@ import type { AgentConfigWithId } from '@/server/services/agent';
- import type { AgentDocumentsService } from '@/server/services/agentDocuments';
+ import { agentShareFileAccessScope, ordinaryFileAccessScope } from '@lobechat/types';
+ import { nanoid } from '@lobechat/utils';
+ import debug from 'debug';
+@@ -30,6 +31,11 @@ import type { AgentDocumentsService } from '@/server/services/agentDocuments';
  import type { AgentRuntimeService } from '@/server/services/agentRuntime';
  import { getAbortError, throwIfAborted } from '@/server/services/agentRuntime/abort';
+ import { scheduleAgentSpaceMigration } from '@/server/services/agentSpace';
 +import {
 +  assertClaudeCodeAvailable,
 +  enqueueClaudeCodeOperation,
@@ -8764,7 +8764,7 @@ index a5d2702124..a2446e1212 100644
  import type { ComposioService } from '@/server/services/composio';
  import { DocumentService } from '@/server/services/document';
  import {
-@@ -383,6 +389,8 @@ export const execAgentTurn = async (
+@@ -393,6 +399,8 @@ export const execAgentTurn = async (
      userId: deps.userId,
    });
  
@@ -8773,7 +8773,7 @@ index a5d2702124..a2446e1212 100644
    let resumeParentMessage: Awaited<ReturnType<MessageModel['findById']>>;
  
    // `resumeApproval` implies the same "load parent message + skip user
-@@ -639,6 +647,26 @@ export const execAgentTurn = async (
+@@ -649,6 +657,26 @@ export const execAgentTurn = async (
      topicId,
    } = turn;
  
@@ -8800,7 +8800,7 @@ index a5d2702124..a2446e1212 100644
    // Shared context for the extracted execAgent pipeline stages
    // (`pipeline/*`). Built after the turn rows exist so every stage sees the
    // persisted anchors; `agentConfig` stays the same mutable object so stage
-@@ -838,7 +866,7 @@ export const execAgentTurn = async (
+@@ -848,7 +876,7 @@ export const execAgentTurn = async (
      approvalOwnerAssistantId,
      approvedToolEntries,
      attachedFileIds,
@@ -8809,7 +8809,7 @@ index a5d2702124..a2446e1212 100644
      disableSelfFeedbackIntentTool: params.disableSelfFeedbackIntentTool,
      disableTools: params.disableTools,
      ephemeralUserMessage,
-@@ -851,15 +879,15 @@ export const execAgentTurn = async (
+@@ -861,15 +889,15 @@ export const execAgentTurn = async (
      functionTools,
      globalMemoryEnabled,
      hasMentionedAgents,
@@ -8829,7 +8829,7 @@ index a5d2702124..a2446e1212 100644
      resumeApproval,
      resumeApprovalPlugin,
      resumeApprovals,
-@@ -869,7 +897,7 @@ export const execAgentTurn = async (
+@@ -879,7 +907,7 @@ export const execAgentTurn = async (
      runAttachments,
      selectedSkillIds,
      selectedToolIds,
@@ -8838,7 +8838,7 @@ index a5d2702124..a2446e1212 100644
      viewedGoal: appContext?.viewedGoal,
    });
  
-@@ -960,7 +988,7 @@ export const execAgentTurn = async (
+@@ -970,7 +998,7 @@ export const execAgentTurn = async (
  
    // 19. Create the operation via AgentRuntimeService, persist the reconnect
    // marker, and mint the gateway token (see `pipeline/startOperation`).
@@ -8847,7 +8847,7 @@ index a5d2702124..a2446e1212 100644
      startOperation(
        {
          agentRuntimeService: deps.agentRuntimeService,
-@@ -982,7 +1010,7 @@ export const execAgentTurn = async (
+@@ -992,7 +1020,7 @@ export const execAgentTurn = async (
          approvalSourceOperationId,
          approvalSourceToolMessageIds,
          autoSkillIds,
@@ -8856,7 +8856,7 @@ index a5d2702124..a2446e1212 100644
          onOperationCreated,
          markTopicRunning: params.markTopicRunning,
          // From here the run's completion releases the slot and settles the
-@@ -1030,5 +1058,33 @@ export const execAgentTurn = async (
+@@ -1041,5 +1069,33 @@ export const execAgentTurn = async (
        },
      ),
    );
@@ -14902,10 +14902,10 @@ index ad2986e70e..94d669c49c 100644
        } satisfies FlowControl,
        headers: options?.extraHeaders,
 diff --git a/docs/development/database-schema.dbml b/docs/development/database-schema.dbml
-index 14cc4af96a..f1a2b63220 100644
+index 7f93c95891..89669aa05e 100644
 --- a/docs/development/database-schema.dbml
 +++ b/docs/development/database-schema.dbml
-@@ -2118,6 +2118,87 @@ table chat_groups_agents {
+@@ -2132,6 +2132,87 @@ table chat_groups_agents {
    }
  }
  
@@ -14994,7 +14994,7 @@ index 14cc4af96a..f1a2b63220 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index 4c2a8409ed..3ec8ba5f67 100644
+index 8895114f89..265b9a8bee 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
 @@ -231,6 +231,71 @@
@@ -15082,7 +15082,7 @@ index b8fd883423..f5e8f52da0 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index 7313b52fe9..df27b435dc 100644
+index 16b18265f3..802a7f2ab7 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
 @@ -231,6 +231,71 @@
@@ -15247,7 +15247,7 @@ index 0000000000..85f2bf1a23
 +  }
 +}
 diff --git a/packages/agent-gateway-client/src/mux/GatewayMuxClient.ts b/packages/agent-gateway-client/src/mux/GatewayMuxClient.ts
-index 5f04a2a1ad..91b5c0af65 100644
+index 6025e7443a..98afda9d1a 100644
 --- a/packages/agent-gateway-client/src/mux/GatewayMuxClient.ts
 +++ b/packages/agent-gateway-client/src/mux/GatewayMuxClient.ts
 @@ -1,3 +1,4 @@
@@ -15285,7 +15285,7 @@ index 6a1145ed3a..71c07b2ea9 100644
      state: AgentState,
    ): Promise<[ChatToolPayload[], ChatToolPayload[]]> {
 diff --git a/packages/agent-runtime/src/types/state.ts b/packages/agent-runtime/src/types/state.ts
-index a3bc4f74a6..ff8201ed36 100644
+index c190e93e3c..7bd00930dd 100644
 --- a/packages/agent-runtime/src/types/state.ts
 +++ b/packages/agent-runtime/src/types/state.ts
 @@ -18,6 +18,7 @@ import type {
@@ -17283,10 +17283,10 @@ index fbe3f55fc4..2f94016164 100644
      ),
    });
 diff --git a/packages/database/src/models/user.ts b/packages/database/src/models/user.ts
-index c66d24a908..a4d88fd95a 100644
+index a6c1e66fb8..5ccde2eab4 100644
 --- a/packages/database/src/models/user.ts
 +++ b/packages/database/src/models/user.ts
-@@ -104,6 +104,29 @@ interface LastActiveAtTransition {
+@@ -110,6 +110,29 @@ interface LastActiveAtTransition {
    userCreatedAt: Date;
  }
  
@@ -17316,7 +17316,7 @@ index c66d24a908..a4d88fd95a 100644
  export class UserModel {
    private userId: string;
    private db: LobeChatDatabase;
-@@ -1034,12 +1057,7 @@ export class UserModel {
+@@ -1069,12 +1092,7 @@ export class UserModel {
      db: LobeChatDatabase,
      options: ListUsersForMemoryExtractorOptions = {},
    ) => {
@@ -17330,7 +17330,7 @@ index c66d24a908..a4d88fd95a 100644
  
      const whitelistCondition =
        options.whitelist && options.whitelist.length > 0
-@@ -1051,7 +1069,7 @@ export class UserModel {
+@@ -1086,7 +1104,7 @@ export class UserModel {
      return db.query.users.findMany({
        columns: { createdAt: true, id: true },
        limit: options.limit,
@@ -17339,7 +17339,7 @@ index c66d24a908..a4d88fd95a 100644
        where,
      });
    };
-@@ -1060,12 +1078,7 @@ export class UserModel {
+@@ -1095,12 +1113,7 @@ export class UserModel {
      db: LobeChatDatabase,
      options: ListUsersForHourlyMemoryExtractorOptions = {},
    ) => {
@@ -17353,7 +17353,7 @@ index c66d24a908..a4d88fd95a 100644
  
      const whitelistCondition =
        options.whitelist && options.whitelist.length > 0
-@@ -1104,7 +1117,7 @@ export class UserModel {
+@@ -1139,7 +1152,7 @@ export class UserModel {
            hasChattedTopicCondition,
          ),
        )
@@ -17501,7 +17501,7 @@ index 0000000000..5510f3696e
 +export type ClaudeCodeEventItem = typeof claudeCodeEvents.$inferSelect;
 +export type ClaudeCodeToolReceiptItem = typeof claudeCodeToolReceipts.$inferSelect;
 diff --git a/packages/database/src/schemas/index.ts b/packages/database/src/schemas/index.ts
-index 7ecf598b56..191e103f5b 100644
+index b2f1a2a192..7688493189 100644
 --- a/packages/database/src/schemas/index.ts
 +++ b/packages/database/src/schemas/index.ts
 @@ -25,6 +25,7 @@ export * from './asyncTask';
@@ -19147,7 +19147,7 @@ index 0000000000..3bba683e57
 +  });
 +});
 diff --git a/packages/heterogeneous-agents/src/spawn/spawnAgent.ts b/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
-index 2156154b51..2a129b2a18 100644
+index a9f8194386..43de7fe2d2 100644
 --- a/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
 +++ b/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
 @@ -45,6 +45,11 @@ import {
@@ -19208,7 +19208,7 @@ index 2156154b51..2a129b2a18 100644
    /**
     * (Claude Code only) Keep stdin open while the session can still use input,
     * exposing `sendUserMessage` / `interruptTurn` on the handle. Runtime end is
-@@ -216,6 +244,12 @@ export interface SpawnAgentHandle {
+@@ -218,6 +246,12 @@ export interface SpawnAgentHandle {
     * message as a new turn instead.
     */
    sendUserMessage?: (prompt: AgentPromptInput, options?: { uuid?: string }) => Promise<boolean>;
@@ -19221,7 +19221,7 @@ index 2156154b51..2a129b2a18 100644
    /**
     * The agent's native session id, extracted from the `system:init` event.
     * Available after the `events` async iterable has been fully consumed.
-@@ -349,6 +383,35 @@ const stopStartedProcess = async (
+@@ -351,6 +385,35 @@ const stopStartedProcess = async (
   * child already started for it.
   */
  export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgentHandle> => {
@@ -19257,16 +19257,15 @@ index 2156154b51..2a129b2a18 100644
    if (options.agentType === 'trae') return spawnTraeAcpAgent(options);
  
    const command = resolveHeterogeneousAgentCommand(options.agentType, options.command);
-@@ -379,7 +442,7 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
+@@ -381,6 +444,7 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
    // other conversation is not answering it.
    const runtime = getHarnessRuntime(options.agentType);
    const lobeHubCli =
--    runtime.prepareConversationInput && options.env?.LOBEHUB_TOPIC_ID
-+    !assistantMode && runtime.prepareConversationInput && options.env?.LOBEHUB_TOPIC_ID
-       ? await runtime.prepareConversationInput(options.prompt, {
-           extraArgs: options.extraArgs ?? [],
-           resumed: Boolean(options.resumeSessionId),
-@@ -413,11 +476,6 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
++    !assistantMode &&
+     runtime.prepareConversationInput &&
+     options.env?.LOBEHUB_TOPIC_ID &&
+     options.lobeHubCli !== false
+@@ -417,11 +481,6 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
      ...promptPlan,
      args: [...lobeHubCli.args, ...(systemPrompt?.args ?? []), ...promptPlan.args],
    };
@@ -19278,7 +19277,7 @@ index 2156154b51..2a129b2a18 100644
    // Codex builds each shell command's env from `[shell_environment_policy]`,
    // not from its own process env, so a user's `inherit = "core"` strips the
    // run context `lh` needs. Forward it as `shell_environment_policy.set.*`
-@@ -458,6 +516,8 @@ const spawnCliAgent = async (
+@@ -462,6 +521,8 @@ const spawnCliAgent = async (
    // Without, a picked mode still applies and fails closed (never bypass).
    const permissionMode = options.agentType === 'claude-code' ? options.permissionMode : undefined;
    const permissionPrompts = claudeLiveInput && !!options.askUserBridge;
@@ -19287,7 +19286,7 @@ index 2156154b51..2a129b2a18 100644
    const args = getHarnessArgsBuilder(options.agentType)({
      configArgs:
        options.agentType === 'codex'
-@@ -466,6 +526,7 @@ const spawnCliAgent = async (
+@@ -470,6 +531,7 @@ const spawnCliAgent = async (
      extraArgs: options.extraArgs ?? [],
      includePartialMessages: options.includePartialMessages ?? false,
      inputArgs: inputPlan.args,
@@ -19295,7 +19294,7 @@ index 2156154b51..2a129b2a18 100644
      liveInput: claudeLiveInput,
      permissionMode,
      permissionPrompts,
-@@ -689,26 +750,30 @@ const spawnCliAgent = async (
+@@ -693,26 +755,30 @@ const spawnCliAgent = async (
    // Wait for the images only now that stdout is read: when the child exits,
    // Node drains its unread stdio, so output (and the `end` that finishes
    // `events`) the listeners above were not there for is gone.
@@ -19341,7 +19340,7 @@ index 2156154b51..2a129b2a18 100644
      // The prompt can land in the same tick as the cancel; the race above
      // would then have picked the prompt.
      if (options.signal?.aborted) throw options.signal.reason ?? new Error('Agent start-up aborted');
-@@ -720,7 +785,10 @@ const spawnCliAgent = async (
+@@ -724,7 +790,10 @@ const spawnCliAgent = async (
      await stopStartedProcess(proc, exit, detached);
      throw error;
    }
@@ -19353,7 +19352,7 @@ index 2156154b51..2a129b2a18 100644
      // Exited before its input was ready; the handle reports how.
    } else if (claudeLive) {
      claudeLive.send(stdinPayload);
-@@ -792,6 +860,24 @@ const spawnCliAgent = async (
+@@ -796,6 +865,24 @@ const spawnCliAgent = async (
        return pipeline.sessionId;
      },
      stderr,
@@ -19379,7 +19378,7 @@ index 2156154b51..2a129b2a18 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index 32b7fb588b..4e1159a571 100644
+index ffad1468f1..7597033a08 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
 @@ -26,6 +26,90 @@ export default {
@@ -19968,7 +19967,7 @@ index 0000000000..b8cae3b308
 +  toolCallId: string;
 +}
 diff --git a/packages/types/src/index.ts b/packages/types/src/index.ts
-index 4bf47231c8..d4daefc1b6 100644
+index e009e71de5..b752ba2f4b 100644
 --- a/packages/types/src/index.ts
 +++ b/packages/types/src/index.ts
 @@ -16,6 +16,7 @@ export * from './aiChat';
@@ -19979,7 +19978,7 @@ index 4bf47231c8..d4daefc1b6 100644
  export * from './asyncTask';
  export * from './auth';
  export * from './brief';
-@@ -34,6 +35,7 @@ export * from './channelRunTopic';
+@@ -35,6 +36,7 @@ export * from './channelRunTopic';
  export * from './channelVoice';
  export * from './chunk';
  export * from './contact';
