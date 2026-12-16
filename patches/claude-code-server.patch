@@ -6612,11 +6612,12 @@ index 0000000000..35fe706c46
 +});
 diff --git a/apps/server/src/globalConfig/__tests__/claudeCodeCatalog.integration.test.ts b/apps/server/src/globalConfig/__tests__/claudeCodeCatalog.integration.test.ts
 new file mode 100644
-index 0000000000..7a550328d8
+index 0000000000..54da5932f8
 --- /dev/null
 +++ b/apps/server/src/globalConfig/__tests__/claudeCodeCatalog.integration.test.ts
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,41 @@
 +import { DEFAULT_LLM_CONFIG } from '@lobechat/business-config';
++import type { ServerModelProviderConfig } from '@lobechat/types';
 +import * as modelBank from 'model-bank';
 +import { getDefaultModelProviderList } from 'model-bank/modelProviders';
 +import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6632,11 +6633,15 @@ index 0000000000..7a550328d8
 +    vi.stubEnv('OPENAI_MODEL_LIST', modelBank.openai[0].id);
 +    const config = await getServerGlobalConfig();
 +
-+    expect(config.aiProvider.openai.serverModelLists?.length).toBeGreaterThan(0);
++    expect(config.aiProvider.openai!.serverModelLists?.length).toBeGreaterThan(0);
 +    expect(config.aiProvider).toHaveProperty('anthropic');
 +    expect(modelBank.anthropic.length).toBeGreaterThan(0);
-+    expect(config.aiProvider['claude-code'].serverModelLists ?? []).toEqual([]);
-+    expect(config.aiProvider['claude-code'].enabled).not.toBe(true);
++    // `claude-code` is registered at runtime, outside the static provider key union.
++    const claudeCode = (config.aiProvider as Record<string, ServerModelProviderConfig>)[
++      'claude-code'
++    ];
++    expect(claudeCode.serverModelLists ?? []).toEqual([]);
++    expect(claudeCode.enabled).not.toBe(true);
 +  });
 +
 +  it('resolves every registered provider without inventing API settings or static worker models', async () => {
@@ -6717,7 +6722,7 @@ index 46c9156aed..dfd6b64c9f 100644
  
      const eventData: StreamEvent = {
 diff --git a/apps/server/src/modules/AgentRuntime/StreamEventManager.ts b/apps/server/src/modules/AgentRuntime/StreamEventManager.ts
-index e6a03d249b..c81527d919 100644
+index efa622a4da..e543f3e871 100644
 --- a/apps/server/src/modules/AgentRuntime/StreamEventManager.ts
 +++ b/apps/server/src/modules/AgentRuntime/StreamEventManager.ts
 @@ -4,6 +4,7 @@ import { isRecord } from '@lobechat/utils/object';
@@ -6737,35 +6742,32 @@ index e6a03d249b..c81527d919 100644
    id?: string; // Redis Stream event ID
    operationId: string;
    stepIndex: number;
-@@ -298,13 +301,21 @@ export class StreamEventManager {
- 
-     try {
-       const xaddStart = Date.now();
--      const eventId = await this.redis.xadd(
--        streamKey,
--        // Retain every event until the stream's inactivity TTL expires.
--        // Count trimming makes a reconnect silently lose earlier output.
--        '*', // Auto-generate ID
--        ...args,
--      );
-+      const eventId = event.deduplicationKey
-+        ? await publishStreamEventOnce(
-+            this.redis,
-+            streamKey,
-+            event.deduplicationKey,
-+            this.STREAM_RETENTION,
-+            args,
-+          )
-+        : await this.redis.xadd(
-+            streamKey,
-+            // Retain every event until the stream's inactivity TTL expires.
-+            // Count trimming makes a reconnect silently lose earlier output.
-+            '*', // Auto-generate ID
-+            ...args,
-+          );
-       const xaddEnd = Date.now();
- 
-       // Set expiration time
+@@ -284,6 +287,25 @@ export class StreamEventManager {
+     operationId: string,
+     event: Omit<StreamEvent, 'operationId' | 'timestamp'>,
+   ): Promise<string> {
++    if (event.deduplicationKey) {
++      // Durable producers retry the same event; the append and its delivery
++      // receipt are one Redis script so a repeat never appends twice.
++      const streamKey = `${this.STREAM_PREFIX}:${operationId}`;
++      try {
++        const eventId = await publishStreamEventOnce(
++          this.redis,
++          streamKey,
++          event.deduplicationKey,
++          this.STREAM_RETENTION,
++          this.buildEntry(operationId, event),
++        );
++        log('Published event %s for operation %s:%d', event.type, operationId, event.stepIndex);
++        return eventId;
++      } catch (error) {
++        throw this.scrubPublishError(error);
++      }
++    }
++
+     const [eventId] = await this.publishStreamEvents(operationId, [event]);
+     return eventId;
+   }
 diff --git a/apps/server/src/modules/AgentRuntime/__tests__/publishStreamEventOnce.redis.integration.test.ts b/apps/server/src/modules/AgentRuntime/__tests__/publishStreamEventOnce.redis.integration.test.ts
 new file mode 100644
 index 0000000000..f80f375fcb
@@ -6839,10 +6841,10 @@ index 0000000000..f80f375fcb
 +  });
 +});
 diff --git a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.stop.test.ts b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.stop.test.ts
-index 190dc718ac..ea39edabaa 100644
+index 2b164145aa..ebbef91d23 100644
 --- a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.stop.test.ts
 +++ b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.stop.test.ts
-@@ -228,3 +228,44 @@ it('routes a resumed MCP approval through its durable executor map when the orig
+@@ -229,3 +229,44 @@ it('routes a resumed MCP approval through its durable executor map when the orig
    expect(dispatchClient).toHaveBeenCalledOnce();
    expect(fixture.execute).not.toHaveBeenCalled();
  });
@@ -6864,7 +6866,7 @@ index 190dc718ac..ea39edabaa 100644
 +        ),
 +      };
 +
-+    await fixture.executors.call_tool(
++    await fixture.executors.call_tool!(
 +      {
 +        payload: { parentMessageId: 'tool-row', skipCreateToolMessage: true, toolCalling: call() },
 +        type: 'call_tool',
@@ -6953,10 +6955,10 @@ index 9d91cd55ab..1df64b46c0 100644
                  '[%s] Tool %s failed with kind=%s (attempt %d/%d), retrying ...',
 diff --git a/apps/server/src/modules/AgentRuntime/publishStreamEventOnce.test.ts b/apps/server/src/modules/AgentRuntime/publishStreamEventOnce.test.ts
 new file mode 100644
-index 0000000000..6fdb7b68c3
+index 0000000000..1b03206507
 --- /dev/null
 +++ b/apps/server/src/modules/AgentRuntime/publishStreamEventOnce.test.ts
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,136 @@
 +// @vitest-environment node
 +import type { Redis } from 'ioredis';
 +import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6965,12 +6967,34 @@ index 0000000000..6fdb7b68c3
 +import { publishStreamEventOnce } from './publishStreamEventOnce';
 +import { StreamEventManager } from './StreamEventManager';
 +
-+const connection = vi.hoisted(() => ({ eval: vi.fn(), expire: vi.fn(), xadd: vi.fn() }));
++const connection = vi.hoisted(() => ({
++  eval: vi.fn(),
++  expire: vi.fn(),
++  pipeline: vi.fn(),
++  xadd: vi.fn(),
++}));
 +vi.mock('./redis', () => ({ getAgentRuntimeRedisClient: () => connection }));
 +
 +beforeEach(() => {
 +  vi.resetAllMocks();
 +  connection.eval.mockResolvedValue('42-0');
++  // A plain publish runs as one pipeline (XADD then EXPIRE); queue onto the same spies.
++  connection.pipeline.mockImplementation(() => {
++    const queued: unknown[] = [];
++    const pipeline = {
++      exec: async () =>
++        Promise.all(queued.map((reply) => Promise.resolve(reply).then((value) => [null, value]))),
++      expire: (...args: unknown[]) => {
++        queued.push(connection.expire(...args));
++        return pipeline;
++      },
++      xadd: (...args: unknown[]) => {
++        queued.push(connection.xadd(...args));
++        return pipeline;
++      },
++    };
++    return pipeline;
++  });
 +});
 +
 +describe('durable event publication', () => {
@@ -8191,10 +8215,10 @@ index a1cddb346e..9e33e503b6 100644
          ? deriveAgentInterventionQueueDeduplicationId(operationId, initialStepCount)
          : undefined;
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
-index a79902b518..c36c5c08cc 100644
+index 1759e96733..1ac9a715c7 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
-@@ -253,6 +253,10 @@ export async function executeStep(
+@@ -262,6 +262,10 @@ export async function executeStep(
        }
        stopRunSlotLease = startRunSlotLease(deps.userId, agentState);
  
@@ -8304,10 +8328,10 @@ index b584cbba52..2e4b0ba222 100644
  /**
 diff --git a/apps/server/src/services/agentRuntime/CompletionLifecycle/index.backgroundDb.test.ts b/apps/server/src/services/agentRuntime/CompletionLifecycle/index.backgroundDb.test.ts
 new file mode 100644
-index 0000000000..8bc08545bf
+index 0000000000..aad0041938
 --- /dev/null
 +++ b/apps/server/src/services/agentRuntime/CompletionLifecycle/index.backgroundDb.test.ts
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,123 @@
 +// @vitest-environment node
 +import { beforeEach, describe, expect, it, vi } from 'vitest';
 +
@@ -8331,6 +8355,7 @@ index 0000000000..8bc08545bf
 +vi.mock('@/database/models/agentOperation', () => ({
 +  AgentOperationModel: class {
 +    constructor(readonly db: unknown) {}
++    findById = vi.fn();
 +    recordStart = mocks.recordStart;
 +  },
 +}));
@@ -8368,6 +8393,8 @@ index 0000000000..8bc08545bf
 +  mocks.persist.mockResolvedValue(true);
 +  mocks.recall.mockResolvedValue(undefined);
 +  mocks.instantiate.mockResolvedValue(undefined);
++  // A run with a plan: a run without one has nothing to judge and skips the gate.
++  mocks.verifyLookup.mockResolvedValue({ plan: [{ id: 'check' }] });
 +});
 +
 +describe('CompletionLifecycle connection lifetime', () => {
@@ -8429,7 +8456,7 @@ index 0000000000..8bc08545bf
 +  });
 +});
 diff --git a/apps/server/src/services/agentRuntime/CompletionLifecycle/index.ts b/apps/server/src/services/agentRuntime/CompletionLifecycle/index.ts
-index e250a03e02..0afea798a8 100644
+index e5786efdaa..4ccbd29506 100644
 --- a/apps/server/src/services/agentRuntime/CompletionLifecycle/index.ts
 +++ b/apps/server/src/services/agentRuntime/CompletionLifecycle/index.ts
 @@ -149,6 +149,7 @@ export class CompletionLifecycle {
@@ -8440,7 +8467,7 @@ index e250a03e02..0afea798a8 100644
    /**
     * In-flight verify-plan instantiations started in {@link recordStart}, keyed by
     * operationId. `dispatchHooks` awaits the matching one before running the
-@@ -163,6 +164,8 @@ export class CompletionLifecycle {
+@@ -169,6 +170,8 @@ export class CompletionLifecycle {
      private readonly userId: string,
      workspaceId?: string,
      options?: {
@@ -8449,7 +8476,7 @@ index e250a03e02..0afea798a8 100644
        /**
         * Opt IN to agent-share visitor rows on this service's `messageModel`.
         * Reserved for share-runtime callers driving a visitor turn under the
-@@ -173,6 +176,7 @@ export class CompletionLifecycle {
+@@ -179,6 +182,7 @@ export class CompletionLifecycle {
        onTopicRunSettled?: TopicRunSettledHandler;
      },
    ) {
@@ -8457,7 +8484,7 @@ index e250a03e02..0afea798a8 100644
      this.workspaceId = workspaceId;
      this.includeShareVisitor = options?.includeShareVisitor ?? false;
      this.onTopicRunSettled = options?.onTopicRunSettled;
-@@ -188,12 +192,20 @@ export class CompletionLifecycle {
+@@ -194,12 +198,20 @@ export class CompletionLifecycle {
     * The instance state the extracted completion steps read. Built per call so
     * the steps always see the current models.
     */
@@ -8482,7 +8509,7 @@ index e250a03e02..0afea798a8 100644
        userId: this.userId,
        workspaceId: this.workspaceId,
      };
-@@ -230,7 +242,7 @@ export class CompletionLifecycle {
+@@ -237,7 +249,7 @@ export class CompletionLifecycle {
        this.verifyPlanInstantiations.set(
          params.operationId,
          instantiateVerifyPlanOnStart(
@@ -8491,19 +8518,19 @@ index e250a03e02..0afea798a8 100644
            this.userId,
            { operationId: params.operationId, taskId: params.taskId },
            this.workspaceId,
-@@ -612,8 +624,10 @@ export class CompletionLifecycle {
-         // request (proxy timeout, function limit) leaves the round claimed and
-         // never judged. The gate runs in its own QStash delivery instead, which
-         // also collapses a producer's retried completions into one gate.
-+        // The background DB, not the settlement transaction: the in-band
-+        // fallback runs after this request, when the transaction has ended.
-         await scheduleVerifyOnCompletion(
--          this.serverDB,
-+          this.backgroundDB,
-           runOrigin.userId || this.userId,
-           {
-             deliverable: event.lastAssistantContent ?? '',
-@@ -627,11 +641,11 @@ export class CompletionLifecycle {
+@@ -639,8 +651,10 @@ export class CompletionLifecycle {
+           // request (proxy timeout, function limit) leaves the round claimed and
+           // never judged. The gate runs in its own QStash delivery instead, which
+           // also collapses a producer's retried completions into one gate.
++          // The background DB, not the settlement transaction: the in-band
++          // fallback runs after this request, when the transaction has ended.
+           await scheduleVerifyOnCompletion(
+-            this.serverDB,
++            this.backgroundDB,
+             runOrigin.userId || this.userId,
+             {
+               deliverable: event.lastAssistantContent ?? '',
+@@ -655,11 +669,11 @@ export class CompletionLifecycle {
        if (reason === 'error' || reason === 'interrupted') {
          after(async () => {
            const userId = runOrigin.userId || this.userId;
@@ -8517,7 +8544,7 @@ index e250a03e02..0afea798a8 100644
          });
        }
  
-@@ -720,7 +734,7 @@ export class CompletionLifecycle {
+@@ -749,7 +763,7 @@ export class CompletionLifecycle {
      event: { agentId?: string; duration?: number; lastAssistantContent?: string; topicId?: string },
      runOrigin: { trigger?: unknown; userId?: string } | undefined,
    ): Promise<void> {
@@ -8653,10 +8680,10 @@ index a0a66bcd96..789184ed36 100644
      return { canUseDevice: true, reason: 'first-party' };
    }
 diff --git a/apps/server/src/services/aiAgent/index.ts b/apps/server/src/services/aiAgent/index.ts
-index c0abcf7353..f0bfdf2885 100644
+index 5e1b7b376b..813301b6f3 100644
 --- a/apps/server/src/services/aiAgent/index.ts
 +++ b/apps/server/src/services/aiAgent/index.ts
-@@ -736,6 +736,7 @@ export class AiAgentService {
+@@ -766,6 +766,7 @@ export class AiAgentService {
     * AgentRuntimeService.
     */
    runDeferredInit = async (params: {
@@ -8741,7 +8768,7 @@ index bbdef4b34a..d1d6302470 100644
    const { discovery, initialContext, prep } = await traceSendStage('operation_init', () =>
      runOperationInit(
 diff --git a/apps/server/src/services/aiAgent/pipeline/execTurn.ts b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
-index fd7afc41c4..f48eff3c7d 100644
+index 9611939e4a..d77f804d25 100644
 --- a/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 @@ -9,6 +9,7 @@ import type {
@@ -8764,7 +8791,7 @@ index fd7afc41c4..f48eff3c7d 100644
  import type { ComposioService } from '@/server/services/composio';
  import { DocumentService } from '@/server/services/document';
  import {
-@@ -393,6 +399,8 @@ export const execAgentTurn = async (
+@@ -408,6 +414,8 @@ export const execAgentTurn = async (
      userId: deps.userId,
    });
  
@@ -8773,7 +8800,7 @@ index fd7afc41c4..f48eff3c7d 100644
    let resumeParentMessage: Awaited<ReturnType<MessageModel['findById']>>;
  
    // `resumeApproval` implies the same "load parent message + skip user
-@@ -649,6 +657,26 @@ export const execAgentTurn = async (
+@@ -658,6 +666,26 @@ export const execAgentTurn = async (
      topicId,
    } = turn;
  
@@ -8800,7 +8827,7 @@ index fd7afc41c4..f48eff3c7d 100644
    // Shared context for the extracted execAgent pipeline stages
    // (`pipeline/*`). Built after the turn rows exist so every stage sees the
    // persisted anchors; `agentConfig` stays the same mutable object so stage
-@@ -848,7 +876,7 @@ export const execAgentTurn = async (
+@@ -857,7 +885,7 @@ export const execAgentTurn = async (
      approvalOwnerAssistantId,
      approvedToolEntries,
      attachedFileIds,
@@ -8809,7 +8836,7 @@ index fd7afc41c4..f48eff3c7d 100644
      disableSelfFeedbackIntentTool: params.disableSelfFeedbackIntentTool,
      disableTools: params.disableTools,
      ephemeralUserMessage,
-@@ -861,15 +889,15 @@ export const execAgentTurn = async (
+@@ -870,15 +898,15 @@ export const execAgentTurn = async (
      functionTools,
      globalMemoryEnabled,
      hasMentionedAgents,
@@ -8829,7 +8856,7 @@ index fd7afc41c4..f48eff3c7d 100644
      resumeApproval,
      resumeApprovalPlugin,
      resumeApprovals,
-@@ -879,7 +907,7 @@ export const execAgentTurn = async (
+@@ -888,7 +916,7 @@ export const execAgentTurn = async (
      runAttachments,
      selectedSkillIds,
      selectedToolIds,
@@ -8838,7 +8865,7 @@ index fd7afc41c4..f48eff3c7d 100644
      viewedGoal: appContext?.viewedGoal,
    });
  
-@@ -970,7 +998,7 @@ export const execAgentTurn = async (
+@@ -979,7 +1007,7 @@ export const execAgentTurn = async (
  
    // 19. Create the operation via AgentRuntimeService, persist the reconnect
    // marker, and mint the gateway token (see `pipeline/startOperation`).
@@ -8847,7 +8874,7 @@ index fd7afc41c4..f48eff3c7d 100644
      startOperation(
        {
          agentRuntimeService: deps.agentRuntimeService,
-@@ -992,7 +1020,7 @@ export const execAgentTurn = async (
+@@ -1001,7 +1029,7 @@ export const execAgentTurn = async (
          approvalSourceOperationId,
          approvalSourceToolMessageIds,
          autoSkillIds,
@@ -8856,7 +8883,7 @@ index fd7afc41c4..f48eff3c7d 100644
          onOperationCreated,
          markTopicRunning: params.markTopicRunning,
          // From here the run's completion releases the slot and settles the
-@@ -1041,5 +1069,33 @@ export const execAgentTurn = async (
+@@ -1050,5 +1078,33 @@ export const execAgentTurn = async (
        },
      ),
    );
@@ -8892,7 +8919,7 @@ index fd7afc41c4..f48eff3c7d 100644
 +  return result;
  };
 diff --git a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
-index 68f7205816..a572cd579a 100644
+index 90b9bebe9c..85884b4e37 100644
 --- a/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/operationPrep.ts
 @@ -19,7 +19,11 @@ import type {
@@ -8908,7 +8935,7 @@ index 68f7205816..a572cd579a 100644
  import debug from 'debug';
  
  import type { AgentModel } from '@/database/models/agent';
-@@ -660,14 +664,21 @@ export const prepareOperation = async (
+@@ -784,14 +788,21 @@ export const prepareOperation = async (
    // gates. manifestMap is intentionally broader for discovery and must not
    // by itself authorize a tool in chat/custom mode or without function calls.
    const historicalActivatedToolIds = extractActivatedToolIdsFromMessages(allMessages) ?? [];
@@ -8933,7 +8960,7 @@ index 68f7205816..a572cd579a 100644
        : [];
  
 diff --git a/apps/server/src/services/aiAgent/pipeline/resolveUserMessageParentId.ts b/apps/server/src/services/aiAgent/pipeline/resolveUserMessageParentId.ts
-index 65c73f3855..e60d70376b 100644
+index 35e4d534c0..0cf5a15761 100644
 --- a/apps/server/src/services/aiAgent/pipeline/resolveUserMessageParentId.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/resolveUserMessageParentId.ts
 @@ -173,7 +173,7 @@ export const resolveUserMessageParentId = async (
@@ -9006,7 +9033,7 @@ index 0000000000..4571eaf378
 +  });
 +});
 diff --git a/apps/server/src/services/aiAgent/pipeline/turnSetup.ts b/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
-index ce4952a50f..6759583cef 100644
+index 16668c1643..14000fa917 100644
 --- a/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/turnSetup.ts
 @@ -1,3 +1,4 @@
@@ -9022,7 +9049,7 @@ index ce4952a50f..6759583cef 100644
  import { getScopedOnlineDevices } from '@/server/services/deviceGateway/scopedDevices';
  import { toTitleText } from '@/utils/markdownToTxt';
  
-@@ -118,7 +120,8 @@ export const resolveNewTopicSnapshot = async (
+@@ -121,7 +123,8 @@ export const resolveNewTopicSnapshot = async (
    const provider = overrides?.provider ?? agentConfig.provider!;
    const heterogeneousProvider = agentConfig.agencyConfig?.heterogeneousProvider;
    const heteroType =
@@ -9032,7 +9059,7 @@ index ce4952a50f..6759583cef 100644
    const heteroModel = heterogeneousProvider
      ? resolveHeterogeneousProviderTopicModel(heterogeneousProvider)
      : undefined;
-@@ -396,12 +399,16 @@ export const setupTurn = async (
+@@ -399,12 +402,16 @@ export const setupTurn = async (
    const nativeProviderOverride = heterogeneousProvider
      ? heterogeneousModelOverride?.provider
      : providerOverride;
@@ -9049,7 +9076,7 @@ index ce4952a50f..6759583cef 100644
      const shareDeviceId = await assertShareHeteroAllowed({
        agencyConfig: agentConfig.agencyConfig,
        db: deps.db,
-@@ -429,6 +436,7 @@ export const setupTurn = async (
+@@ -432,6 +439,7 @@ export const setupTurn = async (
    };
    /** Pin the run to the device a project directory lives on — only it can honour the run. */
    const routeToProjectDirectory = async (directory: { deviceId: string | null }) => {
@@ -9057,7 +9084,7 @@ index ce4952a50f..6759583cef 100644
      if (
        agentConfig.agencyConfig?.executionTargetSelectionPolicy === 'fixed' &&
        agentConfig.agencyConfig.boundDeviceId !== directory.deviceId
-@@ -619,19 +627,6 @@ export const setupTurn = async (
+@@ -622,19 +630,6 @@ export const setupTurn = async (
          taskId: operationTaskId,
          topicProjectId: existingTopic?.projectId ?? null,
        });
@@ -9077,7 +9104,7 @@ index ce4952a50f..6759583cef 100644
        // Fail-closed guard: a non-share run must never operate on a share-visitor
        // topic. `findById` is ownership-scoped but deliberately does NOT exclude
        // visitor topics (see its JSDoc) — they carry the CREATOR's own userId for
-@@ -663,6 +658,17 @@ export const setupTurn = async (
+@@ -666,6 +661,17 @@ export const setupTurn = async (
            topicId,
          );
        }
@@ -9095,7 +9122,7 @@ index ce4952a50f..6759583cef 100644
        // Effort and speed pins live in metadata and are independent of the model
        // pin (a runtime without a model selector can still pin them). They belong
        // to the topic's own agent for the same reason as the model pin.
-@@ -703,6 +709,7 @@ export const setupTurn = async (
+@@ -706,6 +712,7 @@ export const setupTurn = async (
        // A project-directory topic already routed to its directory's device above.
        if (
          !requestedDeviceId &&
@@ -9103,7 +9130,7 @@ index ce4952a50f..6759583cef 100644
          !existingTopic?.projectWorkingDirectoryId &&
          topicPinnedDeviceId &&
          !isFixedExecutionTargetSelection &&
-@@ -769,6 +776,16 @@ export const setupTurn = async (
+@@ -772,6 +779,16 @@ export const setupTurn = async (
    // chat) and stops the device list from leaking into the LLM context.
    const { canUseDevice, reason: deviceAccessReason } = resolveDeviceAccessPolicy({
      botContext,
@@ -9120,7 +9147,7 @@ index ce4952a50f..6759583cef 100644
      shareVisitor: shareGate ? { canUseDevice: shareGate.canUseDevice } : undefined,
    });
    log(
-@@ -782,7 +799,8 @@ export const setupTurn = async (
+@@ -785,7 +802,8 @@ export const setupTurn = async (
    // the UI), fall back to the legacy `model` field for backwards compatibility
    // (shared with the inbox write guard via `isHeterogeneousAgentModelId`).
    const heteroProviderType = agentConfig.agencyConfig?.heterogeneousProvider?.type;
@@ -9132,7 +9159,7 @@ index ce4952a50f..6759583cef 100644
    // ── Shared turn setup (runs for BOTH hetero and normal agents) ──────────
 diff --git a/apps/server/src/services/claudeCode/__tests__/claimHistory.integration.test.ts b/apps/server/src/services/claudeCode/__tests__/claimHistory.integration.test.ts
 new file mode 100644
-index 0000000000..6e28e91bd7
+index 0000000000..94b0fd69c6
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/__tests__/claimHistory.integration.test.ts
 @@ -0,0 +1,284 @@
@@ -9351,7 +9378,7 @@ index 0000000000..6e28e91bd7
 +      .returning();
 +    const queued = await caller().execAgent({
 +      agentId: agent.id,
-+      attachedFileIds: [image.id],
++      fileIds: [image.id],
 +      prompt: 'before-edit',
 +      selectedSkillIds: [skill.identifier],
 +    });
@@ -10846,10 +10873,10 @@ index 0000000000..eb1a518d5c
 +});
 diff --git a/apps/server/src/services/claudeCode/buildContext.test.ts b/apps/server/src/services/claudeCode/buildContext.test.ts
 new file mode 100644
-index 0000000000..d371389039
+index 0000000000..3eeedd7848
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/buildContext.test.ts
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,160 @@
 +import type { AgentState, ContextBuilder, ContextBuildInput } from '@lobechat/agent-runtime';
 +import { MessagesEngine } from '@lobechat/context-engine';
 +import type { UIChatMessage } from '@lobechat/types';
@@ -10873,12 +10900,11 @@ index 0000000000..d371389039
 +        enabled: true,
 +        memories: {
 +          contexts: [{ description: memory, id: 'memory', title: 'Preference' }],
-+          experiences: [],
 +          preferences: [],
 +        },
 +      },
 +    },
-+  }) as AgentState;
++  }) as unknown as AgentState;
 +
 +// Use the real shared memory injector, first-user merge and final cleanup.
 +const createBuilder = (historyCount?: number) => {
@@ -10975,7 +11001,7 @@ index 0000000000..d371389039
 +    expect(JSON.stringify(first.request.prompt)).toContain('Memory before deletion');
 +    current.world!.userMemory = {
 +      enabled: true,
-+      memories: { contexts: [], experiences: [], preferences: [] },
++      memories: { contexts: [], preferences: [] },
 +    };
 +    current.messages = current.messages.map((message) =>
 +      message.id === 'old-user' ? { ...message, content: 'Edited historical question' } : message,
@@ -13643,10 +13669,10 @@ index 0000000000..bf21a99c48
 +  });
 diff --git a/apps/server/src/services/claudeCode/runtimeState.test.ts b/apps/server/src/services/claudeCode/runtimeState.test.ts
 new file mode 100644
-index 0000000000..f83d406370
+index 0000000000..08418fe15f
 --- /dev/null
 +++ b/apps/server/src/services/claudeCode/runtimeState.test.ts
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,134 @@
 +import { describe, expect, it } from 'vitest';
 +
 +import type { AiProviderRuntimeState } from '@/types/aiProvider';
@@ -13670,8 +13696,11 @@ index 0000000000..f83d406370
 +const status = {
 +  authStatus: 'logged_in' as const,
 +  available: false,
++  cliVersion: undefined,
 +  enabled: true,
++  login: undefined,
 +  models: [{ displayName: 'Default', id: 'default' }],
++  quota: undefined,
 +};
 +
 +describe('withClaudeCodeModels', () => {
@@ -13741,6 +13770,8 @@ index 0000000000..f83d406370
 +    antigravity: {
 +      authStatus: 'logged_in' as const,
 +      available: true,
++      cliVersion: undefined,
++      login: undefined,
 +      models: [{ displayName: 'Gemini 4 Neon (High)', id: 'gemini-4-neon-high' }],
 +    },
 +  };
@@ -14599,7 +14630,7 @@ index 0000000000..226f101ee5
 +  }
 +};
 diff --git a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.interventionAck.test.ts b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.interventionAck.test.ts
-index dea46427cb..a6fceca15e 100644
+index 6fb7c1d58e..3dd4dcdbd6 100644
 --- a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.interventionAck.test.ts
 +++ b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.interventionAck.test.ts
 @@ -233,7 +233,11 @@ describe('HeterogeneousPersistenceHandler — event branch coverage', () => {
@@ -14902,7 +14933,7 @@ index ad2986e70e..94d669c49c 100644
        } satisfies FlowControl,
        headers: options?.extraHeaders,
 diff --git a/docs/development/database-schema.dbml b/docs/development/database-schema.dbml
-index 7f93c95891..89669aa05e 100644
+index c93c4d632f..6639eccf49 100644
 --- a/docs/development/database-schema.dbml
 +++ b/docs/development/database-schema.dbml
 @@ -2132,6 +2132,87 @@ table chat_groups_agents {
@@ -14994,78 +15025,70 @@ index 7f93c95891..89669aa05e 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index 8895114f89..265b9a8bee 100644
+index f3b54d4d5e..e93e145728 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
-@@ -231,6 +231,71 @@
+@@ -231,6 +231,63 @@
    "claudeCodeInstallGuide.menuNotification.title": "Claude Code CLI not found",
    "claudeCodeInstallGuide.reason": "LobeHub could not start Claude Code: {{message}}",
    "claudeCodeInstallGuide.title": "Install Claude Code CLI",
-+  "claudeCodeProvider": {
-+    "worker": "Server worker",
-+    "workerDesc": "The Claude Code process your administrator set up for your account on this server.",
-+    "online": "Online",
-+    "offline": "Offline",
-+    "authTitle": "Claude account",
-+    "authDesc": "To sign in again, run claude auth login in your assigned server environment.",
-+    "auth.logged_in": "Signed in",
-+    "auth.logged_out": "Not signed in",
-+    "auth.expired": "Sign-in expired",
-+    "auth.unknown": "Unknown",
-+    "cliVersion": "Claude Code version",
-+    "models": "Models",
-+    "modelsDesc": "Reported by the worker; no API key is needed. Turn this provider off to hide them from the model picker.",
-+    "modelsHidden": "This provider is off, so these models are hidden from the model picker.",
-+    "noModels": "The worker has not reported any models yet.",
-+    "quota.session": "5-hour limit",
-+    "quota.weekly": "Weekly limit",
-+    "quota.scopedWeekly": "Weekly limit ({{model}})",
-+    "quota.remaining": "{{percent}}% left",
-+    "quota.resetsAt": "Resets {{time}}",
-+    "quota.updatedAt": "Usage of the worker's Claude subscription, read at {{time}}.",
-+    "quota.pending": "The worker has not read the subscription usage yet.",
-+    "quota.lastReading": "Showing the reading from {{time}}.",
-+    "quota.unavailable.credentials-expired": "The worker's sign-in token is due for renewal; usage updates after the next chat.",
-+    "quota.unavailable.credentials-not-found": "No Claude sign-in found on the worker, so usage cannot be read.",
-+    "quota.unavailable.request-blocked": "Anthropic refused the usage request from this server's network.",
-+    "quota.unavailable.error": "Could not read usage just now; it retries in a few minutes.",
-+    "login.title": "Sign in from here",
-+    "login.desc": "Opens Claude's official sign-in page and signs the server worker in with the code it shows. No server shell needed.",
-+    "login.start": "Sign in to Claude",
-+    "login.relogin": "Sign in again",
-+    "login.preparing": "Getting the sign-in link from the worker…",
-+    "login.open": "1. Open the Claude sign-in page",
-+    "login.codePlaceholder": "2. Paste the code the page shows",
-+    "login.submit": "Sign in",
-+    "login.cancel": "Cancel",
-+    "login.succeeded": "Signed in",
-+    "login.failed": "Sign-in failed. Try again."
-+  },
-+  "claudeCodeServer": {
-+    "name": "Claude Code (server)",
-+    "checking": "Checking your server Claude Code connection…",
-+    "disabled": "Claude Code (server) is not enabled for your account. Ask your administrator to assign an environment, or choose another model.",
-+    "expired": "Your server Claude sign-in has expired. Sign in again with claude auth login in your assigned environment.",
-+    "loggedOut": "Sign in with claude auth login in your assigned server environment to use Claude Code.",
-+    "unavailable": "Your server Claude Code connection is unavailable. Retry after the connection is restored, or contact your administrator."
-+  },
-+  "antigravityProvider": {
-+    "authTitle": "Google account",
-+    "authDesc": "The Antigravity CLI (agy) on the worker signs in with your own Google account.",
-+    "cliVersion": "Antigravity CLI version",
-+    "modelsDesc": "Reported by agy on the worker. Offered only for chatting with assistants, never for system tasks such as titles, memory or translation.",
-+    "terms": "For your own use only: do not connect it to bots or share it with other people (Google Antigravity terms).",
-+    "login.desc": "Open Google's sign-in page and paste the code it shows. The code goes only to agy on the worker.",
-+    "login.start": "Sign in with Google",
-+    "login.open": "1. Open the Google sign-in page",
-+    "login.codePlaceholder": "2. Paste the authorization code (or the whole callback URL)"
-+  },
-+  "antigravityServer": {
-+    "disabled": "Antigravity (server) is not enabled for your account. Ask your administrator to assign an environment, or choose another model.",
-+    "expired": "Your server Antigravity sign-in has expired. Sign in again in Settings → AI providers → Antigravity (server).",
-+    "loggedOut": "Sign in with Google in Settings → AI providers → Antigravity (server) to use Antigravity.",
-+    "unavailable": "Your server Antigravity connection is unavailable. Retry after the connection is restored, or contact your administrator."
-+  },
++  "claudeCodeProvider.worker": "Server worker",
++  "claudeCodeProvider.workerDesc": "The Claude Code process your administrator set up for your account on this server.",
++  "claudeCodeProvider.online": "Online",
++  "claudeCodeProvider.offline": "Offline",
++  "claudeCodeProvider.authTitle": "Claude account",
++  "claudeCodeProvider.authDesc": "To sign in again, run claude auth login in your assigned server environment.",
++  "claudeCodeProvider.auth.logged_in": "Signed in",
++  "claudeCodeProvider.auth.logged_out": "Not signed in",
++  "claudeCodeProvider.auth.expired": "Sign-in expired",
++  "claudeCodeProvider.auth.unknown": "Unknown",
++  "claudeCodeProvider.cliVersion": "Claude Code version",
++  "claudeCodeProvider.models": "Models",
++  "claudeCodeProvider.modelsDesc": "Reported by the worker; no API key is needed. Turn this provider off to hide them from the model picker.",
++  "claudeCodeProvider.modelsHidden": "This provider is off, so these models are hidden from the model picker.",
++  "claudeCodeProvider.noModels": "The worker has not reported any models yet.",
++  "claudeCodeProvider.quota.session": "5-hour limit",
++  "claudeCodeProvider.quota.weekly": "Weekly limit",
++  "claudeCodeProvider.quota.scopedWeekly": "Weekly limit ({{model}})",
++  "claudeCodeProvider.quota.remaining": "{{percent}}% left",
++  "claudeCodeProvider.quota.resetsAt": "Resets {{time}}",
++  "claudeCodeProvider.quota.updatedAt": "Usage of the worker's Claude subscription, read at {{time}}.",
++  "claudeCodeProvider.quota.pending": "The worker has not read the subscription usage yet.",
++  "claudeCodeProvider.quota.lastReading": "Showing the reading from {{time}}.",
++  "claudeCodeProvider.quota.unavailable.credentials-expired": "The worker's sign-in token is due for renewal; usage updates after the next chat.",
++  "claudeCodeProvider.quota.unavailable.credentials-not-found": "No Claude sign-in found on the worker, so usage cannot be read.",
++  "claudeCodeProvider.quota.unavailable.request-blocked": "Anthropic refused the usage request from this server's network.",
++  "claudeCodeProvider.quota.unavailable.error": "Could not read usage just now; it retries in a few minutes.",
++  "claudeCodeProvider.login.title": "Sign in from here",
++  "claudeCodeProvider.login.desc": "Opens Claude's official sign-in page and signs the server worker in with the code it shows. No server shell needed.",
++  "claudeCodeProvider.login.start": "Sign in to Claude",
++  "claudeCodeProvider.login.relogin": "Sign in again",
++  "claudeCodeProvider.login.preparing": "Getting the sign-in link from the worker…",
++  "claudeCodeProvider.login.open": "1. Open the Claude sign-in page",
++  "claudeCodeProvider.login.codePlaceholder": "2. Paste the code the page shows",
++  "claudeCodeProvider.login.submit": "Sign in",
++  "claudeCodeProvider.login.cancel": "Cancel",
++  "claudeCodeProvider.login.succeeded": "Signed in",
++  "claudeCodeProvider.login.failed": "Sign-in failed. Try again.",
++  "claudeCodeServer.name": "Claude Code (server)",
++  "claudeCodeServer.checking": "Checking your server Claude Code connection…",
++  "claudeCodeServer.disabled": "Claude Code (server) is not enabled for your account. Ask your administrator to assign an environment, or choose another model.",
++  "claudeCodeServer.expired": "Your server Claude sign-in has expired. Sign in again with claude auth login in your assigned environment.",
++  "claudeCodeServer.loggedOut": "Sign in with claude auth login in your assigned server environment to use Claude Code.",
++  "claudeCodeServer.unavailable": "Your server Claude Code connection is unavailable. Retry after the connection is restored, or contact your administrator.",
++  "antigravityProvider.authTitle": "Google account",
++  "antigravityProvider.authDesc": "The Antigravity CLI (agy) on the worker signs in with your own Google account.",
++  "antigravityProvider.cliVersion": "Antigravity CLI version",
++  "antigravityProvider.modelsDesc": "Reported by agy on the worker. Offered only for chatting with assistants, never for system tasks such as titles, memory or translation.",
++  "antigravityProvider.terms": "For your own use only: do not connect it to bots or share it with other people (Google Antigravity terms).",
++  "antigravityProvider.login.desc": "Open Google's sign-in page and paste the code it shows. The code goes only to agy on the worker.",
++  "antigravityProvider.login.start": "Sign in with Google",
++  "antigravityProvider.login.open": "1. Open the Google sign-in page",
++  "antigravityProvider.login.codePlaceholder": "2. Paste the authorization code (or the whole callback URL)",
++  "antigravityServer.disabled": "Antigravity (server) is not enabled for your account. Ask your administrator to assign an environment, or choose another model.",
++  "antigravityServer.expired": "Your server Antigravity sign-in has expired. Sign in again in Settings → AI providers → Antigravity (server).",
++  "antigravityServer.loggedOut": "Sign in with Google in Settings → AI providers → Antigravity (server) to use Antigravity.",
++  "antigravityServer.unavailable": "Your server Antigravity connection is unavailable. Retry after the connection is restored, or contact your administrator.",
    "clearCurrentMessages": "Clear current conversation messages",
    "cliAuthGuide.actions.openCloudCredentials": "Update cloud token",
    "cliAuthGuide.actions.openDocs": "Open sign-in guide",
@@ -15082,78 +15105,70 @@ index b8fd883423..f5e8f52da0 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index 16b18265f3..802a7f2ab7 100644
+index 4ac236d563..ea02749a8a 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
-@@ -231,6 +231,71 @@
+@@ -231,6 +231,63 @@
    "claudeCodeInstallGuide.menuNotification.title": "未找到 Claude Code CLI",
    "claudeCodeInstallGuide.reason": "LobeHub 无法启动 Claude Code：{{message}}",
    "claudeCodeInstallGuide.title": "安装 Claude Code CLI",
-+  "claudeCodeProvider": {
-+    "worker": "服务器 worker",
-+    "workerDesc": "管理员在这台服务器上为你的账户配置的 Claude Code 进程。",
-+    "online": "在线",
-+    "offline": "离线",
-+    "authTitle": "Claude 账号",
-+    "authDesc": "需要重新登录时，在分配给你的服务器环境中运行 claude auth login。",
-+    "auth.logged_in": "已登录",
-+    "auth.logged_out": "未登录",
-+    "auth.expired": "登录已过期",
-+    "auth.unknown": "未知",
-+    "cliVersion": "Claude Code 版本",
-+    "models": "模型",
-+    "modelsDesc": "由 worker 上报，无需 API Key。关闭此服务商后，模型选择器里不再显示这些模型。",
-+    "modelsHidden": "此服务商已关闭，这些模型不会出现在模型选择器里。",
-+    "noModels": "worker 还没有上报可用模型。",
-+    "quota.session": "5 小时额度",
-+    "quota.weekly": "每周额度",
-+    "quota.scopedWeekly": "每周额度（{{model}}）",
-+    "quota.remaining": "剩余 {{percent}}%",
-+    "quota.resetsAt": "{{time}} 重置",
-+    "quota.updatedAt": "worker 上 Claude 订阅的用量，{{time}} 读取。",
-+    "quota.pending": "worker 还没有读取订阅用量。",
-+    "quota.lastReading": "当前显示 {{time}} 的读数。",
-+    "quota.unavailable.credentials-expired": "worker 的登录令牌待续期，下次对话后用量会更新。",
-+    "quota.unavailable.credentials-not-found": "worker 上没有找到 Claude 登录，无法读取用量。",
-+    "quota.unavailable.request-blocked": "Anthropic 拒绝了来自这台服务器网络的用量请求。",
-+    "quota.unavailable.error": "暂时读不到用量，几分钟后会重试。",
-+    "login.title": "在网页登录",
-+    "login.desc": "打开 Claude 官方登录页面，用页面显示的授权码给服务器上的 worker 登录，不用再去服务器后台。",
-+    "login.start": "登录 Claude",
-+    "login.relogin": "重新登录",
-+    "login.preparing": "正在从 worker 获取登录链接…",
-+    "login.open": "1. 打开 Claude 登录页面",
-+    "login.codePlaceholder": "2. 粘贴页面显示的授权码",
-+    "login.submit": "登录",
-+    "login.cancel": "取消",
-+    "login.succeeded": "登录成功",
-+    "login.failed": "登录失败，请重试。"
-+  },
-+  "claudeCodeServer": {
-+    "name": "Claude Code（服务器）",
-+    "checking": "正在检查服务器上的 Claude Code 连接…",
-+    "disabled": "你的账户尚未启用 Claude Code（服务器）。请联系管理员分配环境，或选择其他模型。",
-+    "expired": "服务器上的 Claude 登录已过期。请在分配给你的环境中运行 claude auth login 重新登录。",
-+    "loggedOut": "请在分配给你的服务器环境中运行 claude auth login 登录，然后使用 Claude Code。",
-+    "unavailable": "暂时无法连接服务器上的 Claude Code。请在连接恢复后重试，或联系管理员。"
-+  },
-+  "antigravityProvider": {
-+    "authTitle": "Google 账号",
-+    "authDesc": "worker 上的 Antigravity CLI（agy）用你自己的 Google 账号登录。",
-+    "cliVersion": "Antigravity CLI 版本",
-+    "modelsDesc": "由 worker 上的 agy 上报。只用于和助理聊天，不会出现在起标题、记忆、翻译等系统任务的模型选择里。",
-+    "terms": "仅限你本人使用：不要接到机器人上，也不要给别人用（Google Antigravity 条款）。",
-+    "login.desc": "打开 Google 官方登录页面，把页面显示的授权码粘贴到这里。授权码只会交给 worker 上的 agy。",
-+    "login.start": "用 Google 登录",
-+    "login.open": "1. 打开 Google 登录页面",
-+    "login.codePlaceholder": "2. 粘贴授权码（或整个回调网址）"
-+  },
-+  "antigravityServer": {
-+    "disabled": "你的账户尚未启用 Antigravity（服务器）。请联系管理员分配环境，或选择其他模型。",
-+    "expired": "服务器上的 Antigravity 登录已过期。请在 设置 → AI 服务商 → Antigravity（服务器）里重新登录。",
-+    "loggedOut": "请先在 设置 → AI 服务商 → Antigravity（服务器）里用 Google 账号登录，再使用 Antigravity。",
-+    "unavailable": "暂时无法连接服务器上的 Antigravity。请在连接恢复后重试，或联系管理员。"
-+  },
++  "claudeCodeProvider.worker": "服务器 worker",
++  "claudeCodeProvider.workerDesc": "管理员在这台服务器上为你的账户配置的 Claude Code 进程。",
++  "claudeCodeProvider.online": "在线",
++  "claudeCodeProvider.offline": "离线",
++  "claudeCodeProvider.authTitle": "Claude 账号",
++  "claudeCodeProvider.authDesc": "需要重新登录时，在分配给你的服务器环境中运行 claude auth login。",
++  "claudeCodeProvider.auth.logged_in": "已登录",
++  "claudeCodeProvider.auth.logged_out": "未登录",
++  "claudeCodeProvider.auth.expired": "登录已过期",
++  "claudeCodeProvider.auth.unknown": "未知",
++  "claudeCodeProvider.cliVersion": "Claude Code 版本",
++  "claudeCodeProvider.models": "模型",
++  "claudeCodeProvider.modelsDesc": "由 worker 上报，无需 API Key。关闭此服务商后，模型选择器里不再显示这些模型。",
++  "claudeCodeProvider.modelsHidden": "此服务商已关闭，这些模型不会出现在模型选择器里。",
++  "claudeCodeProvider.noModels": "worker 还没有上报可用模型。",
++  "claudeCodeProvider.quota.session": "5 小时额度",
++  "claudeCodeProvider.quota.weekly": "每周额度",
++  "claudeCodeProvider.quota.scopedWeekly": "每周额度（{{model}}）",
++  "claudeCodeProvider.quota.remaining": "剩余 {{percent}}%",
++  "claudeCodeProvider.quota.resetsAt": "{{time}} 重置",
++  "claudeCodeProvider.quota.updatedAt": "worker 上 Claude 订阅的用量，{{time}} 读取。",
++  "claudeCodeProvider.quota.pending": "worker 还没有读取订阅用量。",
++  "claudeCodeProvider.quota.lastReading": "当前显示 {{time}} 的读数。",
++  "claudeCodeProvider.quota.unavailable.credentials-expired": "worker 的登录令牌待续期，下次对话后用量会更新。",
++  "claudeCodeProvider.quota.unavailable.credentials-not-found": "worker 上没有找到 Claude 登录，无法读取用量。",
++  "claudeCodeProvider.quota.unavailable.request-blocked": "Anthropic 拒绝了来自这台服务器网络的用量请求。",
++  "claudeCodeProvider.quota.unavailable.error": "暂时读不到用量，几分钟后会重试。",
++  "claudeCodeProvider.login.title": "在网页登录",
++  "claudeCodeProvider.login.desc": "打开 Claude 官方登录页面，用页面显示的授权码给服务器上的 worker 登录，不用再去服务器后台。",
++  "claudeCodeProvider.login.start": "登录 Claude",
++  "claudeCodeProvider.login.relogin": "重新登录",
++  "claudeCodeProvider.login.preparing": "正在从 worker 获取登录链接…",
++  "claudeCodeProvider.login.open": "1. 打开 Claude 登录页面",
++  "claudeCodeProvider.login.codePlaceholder": "2. 粘贴页面显示的授权码",
++  "claudeCodeProvider.login.submit": "登录",
++  "claudeCodeProvider.login.cancel": "取消",
++  "claudeCodeProvider.login.succeeded": "登录成功",
++  "claudeCodeProvider.login.failed": "登录失败，请重试。",
++  "claudeCodeServer.name": "Claude Code（服务器）",
++  "claudeCodeServer.checking": "正在检查服务器上的 Claude Code 连接…",
++  "claudeCodeServer.disabled": "你的账户尚未启用 Claude Code（服务器）。请联系管理员分配环境，或选择其他模型。",
++  "claudeCodeServer.expired": "服务器上的 Claude 登录已过期。请在分配给你的环境中运行 claude auth login 重新登录。",
++  "claudeCodeServer.loggedOut": "请在分配给你的服务器环境中运行 claude auth login 登录，然后使用 Claude Code。",
++  "claudeCodeServer.unavailable": "暂时无法连接服务器上的 Claude Code。请在连接恢复后重试，或联系管理员。",
++  "antigravityProvider.authTitle": "Google 账号",
++  "antigravityProvider.authDesc": "worker 上的 Antigravity CLI（agy）用你自己的 Google 账号登录。",
++  "antigravityProvider.cliVersion": "Antigravity CLI 版本",
++  "antigravityProvider.modelsDesc": "由 worker 上的 agy 上报。只用于和助理聊天，不会出现在起标题、记忆、翻译等系统任务的模型选择里。",
++  "antigravityProvider.terms": "仅限你本人使用：不要接到机器人上，也不要给别人用（Google Antigravity 条款）。",
++  "antigravityProvider.login.desc": "打开 Google 官方登录页面，把页面显示的授权码粘贴到这里。授权码只会交给 worker 上的 agy。",
++  "antigravityProvider.login.start": "用 Google 登录",
++  "antigravityProvider.login.open": "1. 打开 Google 登录页面",
++  "antigravityProvider.login.codePlaceholder": "2. 粘贴授权码（或整个回调网址）",
++  "antigravityServer.disabled": "你的账户尚未启用 Antigravity（服务器）。请联系管理员分配环境，或选择其他模型。",
++  "antigravityServer.expired": "服务器上的 Antigravity 登录已过期。请在 设置 → AI 服务商 → Antigravity（服务器）里重新登录。",
++  "antigravityServer.loggedOut": "请先在 设置 → AI 服务商 → Antigravity（服务器）里用 Google 账号登录，再使用 Antigravity。",
++  "antigravityServer.unavailable": "暂时无法连接服务器上的 Antigravity。请在连接恢复后重试，或联系管理员。",
    "clearCurrentMessages": "清空当前会话消息",
    "cliAuthGuide.actions.openCloudCredentials": "更新云端 Token",
    "cliAuthGuide.actions.openDocs": "打开登录指南",
@@ -15996,7 +16011,7 @@ index 0000000000..45e6f06243
 +  });
 +});
 diff --git a/packages/database/src/models/__tests__/topics/topic.channelVisibility.test.ts b/packages/database/src/models/__tests__/topics/topic.channelVisibility.test.ts
-index b47f7da93c..cd5ca94896 100644
+index 0776404fe5..65edb1fab9 100644
 --- a/packages/database/src/models/__tests__/topics/topic.channelVisibility.test.ts
 +++ b/packages/database/src/models/__tests__/topics/topic.channelVisibility.test.ts
 @@ -66,6 +66,8 @@ describe('TopicModel - Channel run topics', () => {
@@ -17604,10 +17619,10 @@ index 118f13154f..af2f75f9c9 100644
    /** MCP config file the host wrote for this run (Claude Code, CodeBuddy, Qoder). */
 diff --git a/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.operationTools.test.ts b/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.operationTools.test.ts
 new file mode 100644
-index 0000000000..c6c475396e
+index 0000000000..1876e3da64
 --- /dev/null
 +++ b/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.operationTools.test.ts
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,424 @@
 +import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 +import { afterEach, describe, expect, it, vi } from 'vitest';
 +import { z } from 'zod';
@@ -17869,6 +17884,8 @@ index 0000000000..c6c475396e
 +
 +  it('accepts loosely authored third-party schemas and still enforces their constraints', async () => {
 +    const handler = vi.fn(async () => ({ content: [{ text: 'found', type: 'text' as const }] }));
++    // A vendor annotation the JSON Schema type does not declare, as plugins ship it.
++    const vendorAnnotatedQuery = { 'minLength': 1, 'type': 'string' as const, 'x-display': 'text' };
 +    server = new LobeBuiltinMcpServer();
 +    await server.start();
 +    server.registerOperation('run', undefined, {
@@ -17881,7 +17898,7 @@ index 0000000000..c6c475396e
 +          inputSchema: {
 +            properties: {
 +              location: { properties: { lat: { type: 'number' } }, required: ['lat'] },
-+              query: { 'minLength': 1, 'type': 'string', 'x-display': 'text' },
++              query: vendorAnnotatedQuery,
 +            },
 +            required: ['query', 'language'],
 +            type: 'object',
@@ -19378,7 +19395,7 @@ index a9f8194386..43de7fe2d2 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index ffad1468f1..7597033a08 100644
+index dc454db0ca..6e655e8f46 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
 @@ -26,6 +26,90 @@ export default {
@@ -22403,10 +22420,10 @@ index 0000000000..acb7eeeacf
 +
 +export const claudeCodeService = new ClaudeCodeService();
 diff --git a/src/store/aiInfra/slices/aiModel/selectors.test.ts b/src/store/aiInfra/slices/aiModel/selectors.test.ts
-index c8e23269d0..f5142ec34b 100644
+index d6b6b6be1a..4cae8acb80 100644
 --- a/src/store/aiInfra/slices/aiModel/selectors.test.ts
 +++ b/src/store/aiInfra/slices/aiModel/selectors.test.ts
-@@ -207,6 +207,18 @@ describe('aiModelSelectors', () => {
+@@ -206,6 +206,18 @@ describe('aiModelSelectors', () => {
    });
  
    describe('model capability checks', () => {
@@ -22905,7 +22922,7 @@ index 04cc881e76..4dfa1b07fb 100644
        workspaceScoped,
 diff --git a/src/store/chat/slices/agentRun/actions/entries/heteroInterventionOperation.test.ts b/src/store/chat/slices/agentRun/actions/entries/heteroInterventionOperation.test.ts
 new file mode 100644
-index 0000000000..cff575e1b8
+index 0000000000..864726ff38
 --- /dev/null
 +++ b/src/store/chat/slices/agentRun/actions/entries/heteroInterventionOperation.test.ts
 @@ -0,0 +1,26 @@
@@ -22928,7 +22945,7 @@ index 0000000000..cff575e1b8
 +      root: { type: 'sendMessage' },
 +      runtime: { parentOperationId: 'root', type: 'execServerAgentRuntime' },
 +      tool: { parentOperationId: 'runtime', type: 'toolCalling' },
-+    } as Record<string, Operation>;
++    } as unknown as Record<string, Operation>;
 +    expect(resolveHeteroInterventionExecutionOperation(operations, 'tool')).toEqual({
 +      operation: operations.runtime,
 +      operationId: 'runtime',
