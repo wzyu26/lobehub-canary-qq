@@ -6890,7 +6890,7 @@ index 2b164145aa..ebbef91d23 100644
 +  });
 +});
 diff --git a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-index 9d91cd55ab..1df64b46c0 100644
+index 9048d6a2a6..baea4ccf6d 100644
 --- a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
 +++ b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
 @@ -158,6 +158,23 @@ export class ServerToolTransport implements ToolTransport {
@@ -8768,7 +8768,7 @@ index bbdef4b34a..d1d6302470 100644
    const { discovery, initialContext, prep } = await traceSendStage('operation_init', () =>
      runOperationInit(
 diff --git a/apps/server/src/services/aiAgent/pipeline/execTurn.ts b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
-index 9611939e4a..d77f804d25 100644
+index fd3055e17e..567b7fd8ca 100644
 --- a/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 @@ -9,6 +9,7 @@ import type {
@@ -8827,7 +8827,7 @@ index 9611939e4a..d77f804d25 100644
    // Shared context for the extracted execAgent pipeline stages
    // (`pipeline/*`). Built after the turn rows exist so every stage sees the
    // persisted anchors; `agentConfig` stays the same mutable object so stage
-@@ -857,7 +885,7 @@ export const execAgentTurn = async (
+@@ -859,7 +887,7 @@ export const execAgentTurn = async (
      approvalOwnerAssistantId,
      approvedToolEntries,
      attachedFileIds,
@@ -8836,7 +8836,7 @@ index 9611939e4a..d77f804d25 100644
      disableSelfFeedbackIntentTool: params.disableSelfFeedbackIntentTool,
      disableTools: params.disableTools,
      ephemeralUserMessage,
-@@ -870,15 +898,15 @@ export const execAgentTurn = async (
+@@ -872,15 +900,15 @@ export const execAgentTurn = async (
      functionTools,
      globalMemoryEnabled,
      hasMentionedAgents,
@@ -8856,7 +8856,7 @@ index 9611939e4a..d77f804d25 100644
      resumeApproval,
      resumeApprovalPlugin,
      resumeApprovals,
-@@ -888,7 +916,7 @@ export const execAgentTurn = async (
+@@ -890,7 +918,7 @@ export const execAgentTurn = async (
      runAttachments,
      selectedSkillIds,
      selectedToolIds,
@@ -8865,7 +8865,7 @@ index 9611939e4a..d77f804d25 100644
      viewedGoal: appContext?.viewedGoal,
    });
  
-@@ -979,7 +1007,7 @@ export const execAgentTurn = async (
+@@ -981,7 +1009,7 @@ export const execAgentTurn = async (
  
    // 19. Create the operation via AgentRuntimeService, persist the reconnect
    // marker, and mint the gateway token (see `pipeline/startOperation`).
@@ -8874,7 +8874,7 @@ index 9611939e4a..d77f804d25 100644
      startOperation(
        {
          agentRuntimeService: deps.agentRuntimeService,
-@@ -1001,7 +1029,7 @@ export const execAgentTurn = async (
+@@ -1003,7 +1031,7 @@ export const execAgentTurn = async (
          approvalSourceOperationId,
          approvalSourceToolMessageIds,
          autoSkillIds,
@@ -8883,7 +8883,7 @@ index 9611939e4a..d77f804d25 100644
          onOperationCreated,
          markTopicRunning: params.markTopicRunning,
          // From here the run's completion releases the slot and settles the
-@@ -1050,5 +1078,33 @@ export const execAgentTurn = async (
+@@ -1052,5 +1080,33 @@ export const execAgentTurn = async (
        },
      ),
    );
@@ -14647,10 +14647,10 @@ index 6fb7c1d58e..3dd4dcdbd6 100644
          transition: 'pending',
        });
 diff --git a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.ts b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.ts
-index a7e494eae3..7eba7bb264 100644
+index 4de141c130..a580290ee7 100644
 --- a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.ts
 +++ b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.ts
-@@ -138,6 +138,10 @@ export class HeterogeneousPersistenceHandler {
+@@ -164,6 +164,10 @@ export class HeterogeneousPersistenceHandler {
      this.deps = deps;
    }
  
@@ -14661,7 +14661,7 @@ index a7e494eae3..7eba7bb264 100644
    /**
     * Process a batch of events for an operation. Sequential within the batch.
     *
-@@ -291,7 +295,7 @@ export class HeterogeneousPersistenceHandler {
+@@ -330,7 +334,7 @@ export class HeterogeneousPersistenceHandler {
     * publish identity (tracked follow-up), not a bigger in-memory map.
     */
    filterUnpublishedEvents(operationId: string, events: AgentStreamEvent[]): AgentStreamEvent[] {
@@ -14670,7 +14670,7 @@ index a7e494eae3..7eba7bb264 100644
      if (!state) return events;
  
      return events.filter((event) => !state.publishedKeys.has(eventKey(event)));
-@@ -314,7 +318,7 @@ export class HeterogeneousPersistenceHandler {
+@@ -353,7 +357,7 @@ export class HeterogeneousPersistenceHandler {
     * and the client falls back to its DB lookup.
     */
    publishData(operationId: string, event: AgentStreamEvent): AgentStreamEvent['data'] {
@@ -14679,7 +14679,7 @@ index a7e494eae3..7eba7bb264 100644
      if (isSteerReplay(event)) {
        const steerMessage = state?.steerMessages.get(event.data.uuid);
        return steerMessage ? { ...event.data, steerMessage } : event.data;
-@@ -334,7 +338,7 @@ export class HeterogeneousPersistenceHandler {
+@@ -373,7 +377,7 @@ export class HeterogeneousPersistenceHandler {
  
    /** Latch an event as published so a batch retry skips its XADD. */
    markEventPublished(operationId: string, event: AgentStreamEvent): void {
@@ -14688,23 +14688,25 @@ index a7e494eae3..7eba7bb264 100644
      if (!state) return;
  
      const key = eventKey(event);
-@@ -372,7 +376,7 @@ export class HeterogeneousPersistenceHandler {
+@@ -411,7 +415,7 @@ export class HeterogeneousPersistenceHandler {
       */
      topicId?: string;
    }): Promise<void> {
 -    let state = operationStates.get(params.operationId);
 +    let state = this.states.get(params.operationId);
+     let rehydratedAssistantId: string | undefined;
  
      // A run that died before producing any stream event has no state — but its
-     // terminal error must still land on the assistant message HERE, before the
-@@ -403,24 +407,50 @@ export class HeterogeneousPersistenceHandler {
+@@ -445,28 +449,58 @@ export class HeterogeneousPersistenceHandler {
      if (!state) return;
  
      try {
 -      // A producer may finish without ingesting its final stream event. Close
 -      // its pending questions before the caller publishes runtime_end. Refresh
 -      // only the intervention projection: finish must not flush stale text.
--      await refreshToolMessageIndex(this.deps, state);
+-      if (rehydratedAssistantId !== state.main.currentAssistantId) {
+-        await refreshToolMessageIndex(this.deps, state);
+-      }
 -      const terminal = reduceMainAgent(
 -        state.main,
 -        { type: 'agent_runtime_end' },
@@ -14715,14 +14717,14 @@ index a7e494eae3..7eba7bb264 100644
 -          await applyMainIntent(this.deps, state, intent, state.lastStepIndex);
 -        }
 -      }
-+      await this.closeStateInterventions(state);
++      await this.closeStateInterventions(state, rehydratedAssistantId);
        if (params.error) await this.persistFinishError(state, params.error);
      } finally {
 -      operationStates.delete(params.operationId);
 +      this.states.delete(params.operationId);
-+    }
-+  }
-+
+     }
+   }
+ 
 +  /** Close pending questions without flushing text or releasing a durable reducer.
 +   * Server worker recovery can then archive late events with the same state. */
 +  async closeInterventions(params: {
@@ -14730,20 +14732,26 @@ index a7e494eae3..7eba7bb264 100644
 +    operationId: string;
 +    topicId: string;
 +  }): Promise<void> {
-+    const state = await loadOrCreateState(
++    const { rehydratedAssistantId, state } = await loadOrCreateState(
 +      this.deps,
 +      params.operationId,
 +      params.topicId,
 +      params.assistantMessageId,
-+      true,
++      { allowMissingRunningOperation: true },
 +    );
-+    await this.closeStateInterventions(state);
++    await this.closeStateInterventions(state, rehydratedAssistantId);
 +  }
 +
-+  private async closeStateInterventions(state: OperationState): Promise<void> {
++  private async closeStateInterventions(
++    state: OperationState,
++    rehydratedAssistantId?: string,
++  ): Promise<void> {
 +    // A producer may finish without its final event. Read only the tool index:
-+    // a warm replica's text accumulator may predate the persisted answer.
-+    await refreshToolMessageIndex(this.deps, state);
++    // a warm replica's text accumulator may predate the persisted answer. A
++    // state restored by this very call already holds a fresh index.
++    if (rehydratedAssistantId !== state.main.currentAssistantId) {
++      await refreshToolMessageIndex(this.deps, state);
++    }
 +    const terminal = reduceMainAgent(
 +      state.main,
 +      { type: 'agent_runtime_end' },
@@ -14753,17 +14761,19 @@ index a7e494eae3..7eba7bb264 100644
 +      if (intent.kind === 'setToolIntervention') {
 +        await applyMainIntent(this.deps, state, intent, state.lastStepIndex);
 +      }
-     }
++    }
 +    // Do not adopt the terminal reducer's unexecuted text/subagent intents.
 +    state.main = {
 +      ...state.main,
 +      ended: true,
 +      interventionsByCallId: terminal.state.interventionsByCallId,
 +    };
-   }
- 
++  }
++
    /**
-@@ -432,6 +462,7 @@ export class HeterogeneousPersistenceHandler {
+    * Persist the CLI's native session id as the run's resume binding: on
+    * `topic.metadata.heteroSessionId` for the conversation's own agent, or on
+@@ -476,6 +510,7 @@ export class HeterogeneousPersistenceHandler {
     * peer fields.
     */
    private async persistSessionId(state: OperationState, sessionId: string): Promise<void> {
@@ -14785,20 +14795,20 @@ index 96c293dfef..15081074a8 100644
    await deps.messageModel.updatePluginState(toolMsgId, {
      [HETEROGENEOUS_INTERVENTION_STATE_KEY]: durableState,
 diff --git a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/stateSync.ts b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/stateSync.ts
-index 51e27dda0d..06c29ccb6a 100644
+index bed4ad3260..7d8546e111 100644
 --- a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/stateSync.ts
 +++ b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/stateSync.ts
-@@ -61,7 +61,8 @@ export async function loadOrCreateState(
-   seedAssistantMessageId?: string,
-   allowMissingRunningOperation = false,
- ): Promise<OperationState> {
+@@ -73,7 +73,8 @@ export async function loadOrCreateState(
+   options: OperationStateLoadOptions = {},
+ ): Promise<OperationStateLoadResult> {
+   const { allowMissingRunningOperation = false, refreshSpine = true } = options;
 -  let state = operationStates.get(operationId);
 +  const states = deps.operationStates ?? operationStates;
 +  let state = states.get(operationId);
    // A cached state must never be reused for another topic.
    if (state && state.topicId !== topicId) {
      throw new Error(
-@@ -76,7 +77,10 @@ export async function loadOrCreateState(
+@@ -88,7 +89,10 @@ export async function loadOrCreateState(
        ? marker
        : marker?.childOperations?.find((child) => child.operationId === operationId);
  
@@ -14810,7 +14820,7 @@ index 51e27dda0d..06c29ccb6a 100644
      // Two different fates were collapsed into one refusal here.
      //
      // A marker naming ANOTHER operation means a newer run owns the topic:
-@@ -189,12 +193,16 @@ export async function loadOrCreateState(
+@@ -201,12 +205,16 @@ export async function loadOrCreateState(
      // A sub-agent run in an isolation thread is only in the topic marker while
      // its parent's turn runs (never once a background child outlives it); its
      // seeded assistant message always sits in that thread.
@@ -14823,21 +14833,21 @@ index 51e27dda0d..06c29ccb6a 100644
      topicId,
    };
    await refreshToolMessageIndex(deps, state);
-   await refreshMainStateFromDb(deps, state);
+   await refreshMainStateFromDb(deps, state, refreshSpine);
 -  operationStates.set(operationId, state);
 +  states.set(operationId, state);
    log(
      'created state for operation %s on topic %s msgId=%s tools=%d restored(content=%d tools=%d)',
      operationId,
-@@ -606,6 +614,11 @@ export async function syncAssistantPointerForAdvancedStep(
-   deps: HeterogeneousPersistenceHandlerDeps,
+@@ -624,6 +632,11 @@ export async function syncAssistantPointerForAdvancedStep(
    state: OperationState,
- ): Promise<void> {
+   refreshSpine = true,
+ ): Promise<string | undefined> {
 +  if (
 +    deps.authoritativeOperation?.operationId === state.operationId &&
 +    deps.authoritativeOperation.topicId === state.topicId
 +  )
-+    return;
++    return undefined;
    const topic = await deps.topicModel.findById(state.topicId);
    const marker = topic?.metadata?.runningOperation;
    const running =
@@ -20004,7 +20014,7 @@ index e009e71de5..b752ba2f4b 100644
  export * from './creds';
  export * from './dashboard';
 diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
-index 6f83c5ee7c..2e0db92438 100644
+index 5bb1a407ea..174359cfff 100644
 --- a/pnpm-workspace.yaml
 +++ b/pnpm-workspace.yaml
 @@ -24,6 +24,7 @@ packages:
