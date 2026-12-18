@@ -6890,7 +6890,7 @@ index 2b164145aa..ebbef91d23 100644
 +  });
 +});
 diff --git a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
-index 9048d6a2a6..baea4ccf6d 100644
+index e9e842f164..268acc3bcf 100644
 --- a/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
 +++ b/apps/server/src/modules/AgentRuntime/adapters/ServerToolTransport.ts
 @@ -158,6 +158,23 @@ export class ServerToolTransport implements ToolTransport {
@@ -6935,7 +6935,7 @@ index 9048d6a2a6..baea4ccf6d 100644
  
          // Re-checked after the visibility await for the same reason as above:
          // every await between entry and launch reopens the cancellation window.
-@@ -338,7 +357,7 @@ export class ServerToolTransport implements ToolTransport {
+@@ -339,7 +358,7 @@ export class ServerToolTransport implements ToolTransport {
                billingAgentId: this.ctx.billingAgentId,
                ...(agentVisibility !== undefined && { agentVisibility }),
                // Assistant message owning this tool call (≠ source user message).
@@ -6944,7 +6944,7 @@ index 9048d6a2a6..baea4ccf6d 100644
                // Who in the IM conversation asked for this run; tools that act for the owner
                // (changing a bot's settings) refuse anyone else.
                botContext: context.state.principal?.actor?.bot,
-@@ -408,7 +427,7 @@ export class ServerToolTransport implements ToolTransport {
+@@ -411,7 +430,7 @@ export class ServerToolTransport implements ToolTransport {
              }),
            {
              isInterrupted: () => isOperationInterrupted(this.ctx),
@@ -7907,17 +7907,33 @@ index 0000000000..0fdb5ed3d5
 +  })
 +  .strict();
 diff --git a/apps/server/src/router-hono/index.ts b/apps/server/src/router-hono/index.ts
-index 53f06604ac..b261b09352 100644
+index 86af741fed..c0a7f15a34 100644
 --- a/apps/server/src/router-hono/index.ts
 +++ b/apps/server/src/router-hono/index.ts
-@@ -22,6 +22,7 @@ app.get('/health', (c) =>
+@@ -7,6 +7,7 @@ import { honoExtensions } from '@/server/router-hono/extensions';
+ import { requestScope } from '../utils/requestScope';
+ import acceptanceReview from './acceptance-review';
+ import agent from './agent';
++import claudeCode from './claude-code';
+ import composio from './composio';
+ import device from './device';
+ import devtools from './devtools';
+@@ -42,6 +43,7 @@ export const routeModuleLoaders = Object.assign(
+ export const routeTemplates = [
+   '/health',
+   '/api/agent/[[...route]]',
++  '/api/claude-code/worker/[...route]',
+   '/api/acceptance-review/[...route]',
+   '/api/composio/[...route]',
+   '/api/dev/[...route]',
+@@ -78,6 +80,7 @@ for (const { app: mounted, path } of honoExtensions.mounts) {
  
- app.all('/api/agent', (c) => fetchWith(c, () => import('./agent')));
- app.all('/api/agent/*', (c) => fetchWith(c, () => import('./agent')));
-+app.all('/api/claude-code/worker/*', (c) => fetchWith(c, () => import('./claude-code')));
+ app.all('/api/agent', (c) => agent.fetch(c.req.raw));
+ app.all('/api/agent/*', (c) => agent.fetch(c.req.raw));
++app.all('/api/claude-code/worker/*', (c) => claudeCode.fetch(c.req.raw));
  app.all('/api/acceptance-review/*', (c) => acceptanceReview.fetch(c.req.raw));
- app.all('/api/device/managed/*', (c) => device.fetch(c.req.raw));
- app.all('/api/workflows', (c) => fetchWith(c, () => import('./workflows')));
+ app.all('/api/composio/*', (c) => composio.fetch(c.req.raw));
+ app.all('/api/dev/*', (c) => devtools.fetch(c.req.raw));
 diff --git a/apps/server/src/routers/lambda/aiAgent/hetero.ts b/apps/server/src/routers/lambda/aiAgent/hetero.ts
 index a62459e3d9..d3cccfc4eb 100644
 --- a/apps/server/src/routers/lambda/aiAgent/hetero.ts
@@ -8182,7 +8198,7 @@ index 82fd7ace7b..b75c950074 100644
    config: configRouter,
    connector: connectorRouter,
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts
-index a1cddb346e..9e33e503b6 100644
+index 953b8d0bf0..8ce9628ebc 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts
 @@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
@@ -8194,7 +8210,7 @@ index a1cddb346e..9e33e503b6 100644
  import debug from 'debug';
  
  import {
-@@ -148,6 +148,10 @@ export async function createOperation(
+@@ -150,6 +150,10 @@ export async function createOperation(
        chatGroupId: appContext?.groupId ?? null,
        maxSteps,
        metadata: {
@@ -8205,7 +8221,7 @@ index a1cddb346e..9e33e503b6 100644
          ...(durableHooks.length > 0 && { _hooks: durableHooks }),
          ...(appContext?.apiKeyId ? { apiKeyId: appContext.apiKeyId } : {}),
          ...(appContext?.oauthClientId ? { clientId: appContext.oauthClientId } : {}),
-@@ -385,7 +389,7 @@ export async function createOperation(
+@@ -395,7 +399,7 @@ export async function createOperation(
      let messageId: string | undefined;
      let autoStarted = false;
  
@@ -8230,10 +8246,10 @@ index 1759e96733..1ac9a715c7 100644
        // that init here, after the step claim and before anything is published.
        let deferredInitContext: AgentRuntimeContext | undefined;
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts
-index 65ee0420f4..b8d5bfc24e 100644
+index 6436d8bbad..896d99c97f 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts
-@@ -738,6 +738,11 @@ export class AgentRuntimeService {
+@@ -737,6 +737,11 @@ export class AgentRuntimeService {
      return createAgentRuntime(this.context, ...args);
    }
  
@@ -8246,7 +8262,7 @@ index 65ee0420f4..b8d5bfc24e 100644
      return computeDeviceContext(this.context, ...args);
    }
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts
-index c933ebd0ca..2fbcbf9d3e 100644
+index 83f8b644d0..5543d6c4de 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts
 @@ -130,11 +130,43 @@ export async function interruptOperation(
@@ -8295,7 +8311,7 @@ index c933ebd0ca..2fbcbf9d3e 100644
      if (['done', 'error', 'interrupted', 'abandoned'].includes(operation.status)) return true;
  
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts
-index 5dd19d260d..c8f012afd8 100644
+index 3f80849cf8..3ac580944d 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationInitSlots.ts
 @@ -1,5 +1,6 @@
@@ -8305,14 +8321,14 @@ index 5dd19d260d..c8f012afd8 100644
  
  import { type OperationCreationParams } from '../types';
  
-@@ -95,6 +96,7 @@ export const buildPreInitState = (
+@@ -98,6 +99,7 @@ export const buildPreInitState = (
      // right after creation once the dispatcher has serialized them.
      host: {
        ...(artboardWorksAccepted === true && { acceptsArtboardWorks: true }),
 +      runtimeBackend: resolveAssistantRuntimeBackend(modelRuntimeConfig?.provider),
        ...(fileWorksAccepted === true && { acceptsFileWorks: true }),
+       ...(imageToolErrorCardAccepted === true && { acceptsImageToolErrorCard: true }),
        ...(params.clientProtocol === 2 && { clientProtocol: 2 as const }),
-       ...(params.includeFinalState === true && { includeFinalState: true }),
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts
 index b584cbba52..2e4b0ba222 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/runtimeFactory.ts
@@ -8768,7 +8784,7 @@ index bbdef4b34a..d1d6302470 100644
    const { discovery, initialContext, prep } = await traceSendStage('operation_init', () =>
      runOperationInit(
 diff --git a/apps/server/src/services/aiAgent/pipeline/execTurn.ts b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
-index fd3055e17e..567b7fd8ca 100644
+index 1e6119525f..2ea86703ea 100644
 --- a/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 @@ -9,6 +9,7 @@ import type {
@@ -8874,7 +8890,7 @@ index fd3055e17e..567b7fd8ca 100644
      startOperation(
        {
          agentRuntimeService: deps.agentRuntimeService,
-@@ -1003,7 +1031,7 @@ export const execAgentTurn = async (
+@@ -1004,7 +1032,7 @@ export const execAgentTurn = async (
          approvalSourceOperationId,
          approvalSourceToolMessageIds,
          autoSkillIds,
@@ -8883,7 +8899,7 @@ index fd3055e17e..567b7fd8ca 100644
          onOperationCreated,
          markTopicRunning: params.markTopicRunning,
          // From here the run's completion releases the slot and settles the
-@@ -1052,5 +1080,33 @@ export const execAgentTurn = async (
+@@ -1053,5 +1081,33 @@ export const execAgentTurn = async (
        },
      ),
    );
@@ -15310,7 +15326,7 @@ index 6a1145ed3a..71c07b2ea9 100644
      state: AgentState,
    ): Promise<[ChatToolPayload[], ChatToolPayload[]]> {
 diff --git a/packages/agent-runtime/src/types/state.ts b/packages/agent-runtime/src/types/state.ts
-index c190e93e3c..7bd00930dd 100644
+index c9e0b725eb..8f081910f9 100644
 --- a/packages/agent-runtime/src/types/state.ts
 +++ b/packages/agent-runtime/src/types/state.ts
 @@ -18,6 +18,7 @@ import type {
@@ -15321,7 +15337,7 @@ index c190e93e3c..7bd00930dd 100644
    ChatToolPayload,
    ChatTopicBotContext,
    ContextReplayExecutionBinding,
-@@ -240,6 +241,8 @@ export interface AgentRunHostEnvelope {
+@@ -247,6 +248,8 @@ export interface AgentRunHostEnvelope {
    llmExecutor?: AgentRunLlmExecutor;
    /** Queue retry policy for step scheduling. */
    queue?: { retries?: number; retryDelay?: string };
@@ -20014,7 +20030,7 @@ index e009e71de5..b752ba2f4b 100644
  export * from './creds';
  export * from './dashboard';
 diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
-index 5bb1a407ea..174359cfff 100644
+index 196b6c16ab..f92eb8e1c3 100644
 --- a/pnpm-workspace.yaml
 +++ b/pnpm-workspace.yaml
 @@ -24,6 +24,7 @@ packages:
