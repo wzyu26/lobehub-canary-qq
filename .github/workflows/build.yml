@@ -82,7 +82,7 @@ jobs:
         run: |
           set -euo pipefail
           docker pull "$IMAGE@$DIGEST"
-          docker run --rm --entrypoint /bin/node "$IMAGE@$DIGEST" -e "const fs=require('fs'); for(const p of ['/app/startServer.js','/app/server.js','/app/migrations']) if(!fs.existsSync(p)) throw new Error('Missing '+p); console.log('Runtime smoke check passed',process.version)"
+          docker run --rm --entrypoint /bin/node "$IMAGE@$DIGEST" -e "const fs=require('fs'); for(const p of ['/app/startServer.js','/app/dist/standalone.js','/app/migrations']) if(!fs.existsSync(p)) throw new Error('Missing '+p); console.log('Runtime smoke check passed',process.version)"
           docker buildx imagetools create --tag "$IMAGE:canary" "$IMAGE@$DIGEST"
       - name: Record successful build
         if: steps.source.outputs.needed == 'true'

@@ -191,11 +191,11 @@ jobs:
           docker pull "$IMAGE@$DIGEST"
           case "$COMPONENT" in
             app)
-              docker run --rm --entrypoint /bin/node "$IMAGE@$DIGEST" -e "const fs=require('fs'); for(const p of ['/app/startServer.js','/app/server.js','/app/migrations']) if(!fs.existsSync(p)) throw new Error('Missing '+p)"
+              docker run --rm --entrypoint /bin/node "$IMAGE@$DIGEST" -e "const fs=require('fs'); for(const p of ['/app/startServer.js','/app/dist/standalone.js','/app/migrations']) if(!fs.existsSync(p)) throw new Error('Missing '+p)"
               container_id=''
               trap 'if [[ -n "$container_id" ]]; then docker rm -f "$container_id" >/dev/null 2>&1 || true; fi' EXIT
               # VERCEL_ENV skips background DB recovery/gateway startup only.
-              # The standalone server and public catalog still run in production mode.
+              # The Hono standalone server and public catalog still run in production mode.
               container_id=$(docker create --network none --entrypoint /bin/node \
                 --cap-drop ALL --security-opt no-new-privileges:true \
                 --env NODE_ENV=production --env VERCEL_ENV=preview \
@@ -209,7 +209,7 @@ jobs:
                 --env AUTH_SSO_PROVIDERS= --env JWKS_KEY= --env REDIS_URL= \
                 --env VERCEL_EDGE_CONFIG= --env ENABLE_TELEMETRY= \
                 --env NEXT_TELEMETRY_DISABLED=1 --env CLAUDE_CODE_SERVER_ENABLED=0 \
-                "$IMAGE@$DIGEST" /app/server.js)
+                "$IMAGE@$DIGEST" /app/dist/standalone.js)
               docker cp config/scripts/smoke-claude-code-app.mjs "$container_id:/app/smoke-claude-code-app.mjs"
               docker start "$container_id" >/dev/null
               docker exec "$container_id" /bin/node /app/smoke-claude-code-app.mjs
