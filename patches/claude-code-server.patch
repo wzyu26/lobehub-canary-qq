@@ -8246,10 +8246,10 @@ index 1759e96733..1ac9a715c7 100644
        // that init here, after the step claim and before anything is published.
        let deferredInitContext: AgentRuntimeContext | undefined;
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts
-index 6436d8bbad..896d99c97f 100644
+index fabc28d514..ae20854051 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/index.ts
-@@ -737,6 +737,11 @@ export class AgentRuntimeService {
+@@ -758,6 +758,11 @@ export class AgentRuntimeService {
      return createAgentRuntime(this.context, ...args);
    }
  
@@ -8600,7 +8600,7 @@ index 2892c48c29..a0ecbead4c 100644
      const operationModel = new AgentOperationModel(
        this.db,
 diff --git a/apps/server/src/services/agentRuntime/__tests__/StaleOperationReaper.test.ts b/apps/server/src/services/agentRuntime/__tests__/StaleOperationReaper.test.ts
-index 8a5af7fe6e..a11d56cfb4 100644
+index 8caa5dd31c..5dac442029 100644
 --- a/apps/server/src/services/agentRuntime/__tests__/StaleOperationReaper.test.ts
 +++ b/apps/server/src/services/agentRuntime/__tests__/StaleOperationReaper.test.ts
 @@ -70,6 +70,23 @@ const buildCoordinator = (
@@ -8696,7 +8696,7 @@ index a0a66bcd96..789184ed36 100644
      return { canUseDevice: true, reason: 'first-party' };
    }
 diff --git a/apps/server/src/services/aiAgent/index.ts b/apps/server/src/services/aiAgent/index.ts
-index 5e1b7b376b..813301b6f3 100644
+index b0f07cd1d2..f2fc12db53 100644
 --- a/apps/server/src/services/aiAgent/index.ts
 +++ b/apps/server/src/services/aiAgent/index.ts
 @@ -766,6 +766,7 @@ export class AiAgentService {
@@ -14959,7 +14959,7 @@ index ad2986e70e..94d669c49c 100644
        } satisfies FlowControl,
        headers: options?.extraHeaders,
 diff --git a/docs/development/database-schema.dbml b/docs/development/database-schema.dbml
-index c93c4d632f..6639eccf49 100644
+index b8098e7d4a..582a57869e 100644
 --- a/docs/development/database-schema.dbml
 +++ b/docs/development/database-schema.dbml
 @@ -2132,6 +2132,87 @@ table chat_groups_agents {
@@ -17554,7 +17554,7 @@ index b2f1a2a192..7688493189 100644
  export * from './contact';
  export * from './dashboard';
 diff --git a/packages/heterogeneous-agents/src/adapters/antigravity/session.ts b/packages/heterogeneous-agents/src/adapters/antigravity/session.ts
-index 2a25ff9fef..4afcffbda7 100644
+index 9ed2c7b5c7..2de5511a57 100644
 --- a/packages/heterogeneous-agents/src/adapters/antigravity/session.ts
 +++ b/packages/heterogeneous-agents/src/adapters/antigravity/session.ts
 @@ -112,6 +112,22 @@ export interface AntigravityAcpSessionOptions extends AcpAgentSessionOptions {
@@ -17580,7 +17580,7 @@ index 2a25ff9fef..4afcffbda7 100644
  }
  
  export const buildAntigravityAcpPrompt = (
-@@ -411,7 +427,12 @@ export class AntigravityAcpSession extends AcpAgentSession<
+@@ -468,7 +484,12 @@ export class AntigravityAcpSession extends AcpAgentSession<
    private async openSession(
      initialized: AntigravityAcpInitializeResult,
    ): Promise<AntigravityAcpSessionResult> {
@@ -18546,10 +18546,10 @@ index 0000000000..139ee2da4f
 +  return prepared;
 +};
 diff --git a/packages/heterogeneous-agents/src/core/acp/spawnAgent.ts b/packages/heterogeneous-agents/src/core/acp/spawnAgent.ts
-index 303d3136fa..34c90fa031 100644
+index b8ea747082..36ac77d671 100644
 --- a/packages/heterogeneous-agents/src/core/acp/spawnAgent.ts
 +++ b/packages/heterogeneous-agents/src/core/acp/spawnAgent.ts
-@@ -184,7 +184,12 @@ export const spawnAntigravityAcpAgent = async (
+@@ -189,7 +189,12 @@ export const spawnAntigravityAcpAgent = async (
      commandPath: command,
      cwd,
      detached: options.detached,
@@ -18562,8 +18562,8 @@ index 303d3136fa..34c90fa031 100644
 +    ),
      onEvents: bridge.onEvents,
      onRawMessage: teeAcpRawStdout(options.onRawStdout),
-     onRuntimeStatus: () => {},
-@@ -194,6 +199,8 @@ export const spawnAntigravityAcpAgent = async (
+     onRuntimeStatus: ({ state }) => {
+@@ -202,6 +207,8 @@ export const spawnAntigravityAcpAgent = async (
      prompt,
      resumeSessionId: options.resumeSessionId,
      sessionId: options.operationId,
@@ -19190,7 +19190,7 @@ index 0000000000..3bba683e57
 +  });
 +});
 diff --git a/packages/heterogeneous-agents/src/spawn/spawnAgent.ts b/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
-index a9f8194386..43de7fe2d2 100644
+index 15edfbbcf4..6ace1f71f4 100644
 --- a/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
 +++ b/packages/heterogeneous-agents/src/spawn/spawnAgent.ts
 @@ -45,6 +45,11 @@ import {
@@ -19264,7 +19264,7 @@ index a9f8194386..43de7fe2d2 100644
    /**
     * The agent's native session id, extracted from the `system:init` event.
     * Available after the `events` async iterable has been fully consumed.
-@@ -351,6 +385,35 @@ const stopStartedProcess = async (
+@@ -353,6 +387,35 @@ const stopStartedProcess = async (
   * child already started for it.
   */
  export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgentHandle> => {
@@ -19300,7 +19300,7 @@ index a9f8194386..43de7fe2d2 100644
    if (options.agentType === 'trae') return spawnTraeAcpAgent(options);
  
    const command = resolveHeterogeneousAgentCommand(options.agentType, options.command);
-@@ -381,6 +444,7 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
+@@ -383,6 +446,7 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
    // other conversation is not answering it.
    const runtime = getHarnessRuntime(options.agentType);
    const lobeHubCli =
@@ -19308,7 +19308,7 @@ index a9f8194386..43de7fe2d2 100644
      runtime.prepareConversationInput &&
      options.env?.LOBEHUB_TOPIC_ID &&
      options.lobeHubCli !== false
-@@ -417,11 +481,6 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
+@@ -419,11 +483,6 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
      ...promptPlan,
      args: [...lobeHubCli.args, ...(systemPrompt?.args ?? []), ...promptPlan.args],
    };
@@ -19320,7 +19320,7 @@ index a9f8194386..43de7fe2d2 100644
    // Codex builds each shell command's env from `[shell_environment_policy]`,
    // not from its own process env, so a user's `inherit = "core"` strips the
    // run context `lh` needs. Forward it as `shell_environment_policy.set.*`
-@@ -462,6 +521,8 @@ const spawnCliAgent = async (
+@@ -464,6 +523,8 @@ const spawnCliAgent = async (
    // Without, a picked mode still applies and fails closed (never bypass).
    const permissionMode = options.agentType === 'claude-code' ? options.permissionMode : undefined;
    const permissionPrompts = claudeLiveInput && !!options.askUserBridge;
@@ -19329,7 +19329,7 @@ index a9f8194386..43de7fe2d2 100644
    const args = getHarnessArgsBuilder(options.agentType)({
      configArgs:
        options.agentType === 'codex'
-@@ -470,6 +531,7 @@ const spawnCliAgent = async (
+@@ -472,6 +533,7 @@ const spawnCliAgent = async (
      extraArgs: options.extraArgs ?? [],
      includePartialMessages: options.includePartialMessages ?? false,
      inputArgs: inputPlan.args,
@@ -19337,7 +19337,7 @@ index a9f8194386..43de7fe2d2 100644
      liveInput: claudeLiveInput,
      permissionMode,
      permissionPrompts,
-@@ -693,26 +755,30 @@ const spawnCliAgent = async (
+@@ -695,26 +757,30 @@ const spawnCliAgent = async (
    // Wait for the images only now that stdout is read: when the child exits,
    // Node drains its unread stdio, so output (and the `end` that finishes
    // `events`) the listeners above were not there for is gone.
@@ -19383,7 +19383,7 @@ index a9f8194386..43de7fe2d2 100644
      // The prompt can land in the same tick as the cancel; the race above
      // would then have picked the prompt.
      if (options.signal?.aborted) throw options.signal.reason ?? new Error('Agent start-up aborted');
-@@ -724,7 +790,10 @@ const spawnCliAgent = async (
+@@ -726,7 +792,10 @@ const spawnCliAgent = async (
      await stopStartedProcess(proc, exit, detached);
      throw error;
    }
@@ -19395,7 +19395,7 @@ index a9f8194386..43de7fe2d2 100644
      // Exited before its input was ready; the handle reports how.
    } else if (claudeLive) {
      claudeLive.send(stdinPayload);
-@@ -796,6 +865,24 @@ const spawnCliAgent = async (
+@@ -798,6 +867,24 @@ const spawnCliAgent = async (
        return pipeline.sessionId;
      },
      stderr,
@@ -19516,7 +19516,7 @@ index dc454db0ca..6e655e8f46 100644
    'sharePage.app.help': 'Trouble opening the app?',
    'sharePage.app.helpDescription':
 diff --git a/packages/model-bank/package.json b/packages/model-bank/package.json
-index ea95f2a0d8..bde3a0ff7e 100644
+index c1742f4733..1752b46458 100644
 --- a/packages/model-bank/package.json
 +++ b/packages/model-bank/package.json
 @@ -12,6 +12,7 @@
@@ -20010,7 +20010,7 @@ index 0000000000..b8cae3b308
 +  toolCallId: string;
 +}
 diff --git a/packages/types/src/index.ts b/packages/types/src/index.ts
-index e009e71de5..b752ba2f4b 100644
+index 8b7d843952..b9a8a61ab3 100644
 --- a/packages/types/src/index.ts
 +++ b/packages/types/src/index.ts
 @@ -16,6 +16,7 @@ export * from './aiChat';
@@ -20021,7 +20021,7 @@ index e009e71de5..b752ba2f4b 100644
  export * from './asyncTask';
  export * from './auth';
  export * from './brief';
-@@ -35,6 +36,7 @@ export * from './channelRunTopic';
+@@ -36,6 +37,7 @@ export * from './channelRunTopic';
  export * from './channelVoice';
  export * from './chunk';
  export * from './contact';
@@ -20030,7 +20030,7 @@ index e009e71de5..b752ba2f4b 100644
  export * from './creds';
  export * from './dashboard';
 diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
-index 196b6c16ab..f92eb8e1c3 100644
+index 7525fbd8c2..b86c36afda 100644
 --- a/pnpm-workspace.yaml
 +++ b/pnpm-workspace.yaml
 @@ -24,6 +24,7 @@ packages:
@@ -22781,7 +22781,7 @@ index 0000000000..3c85038029
 +  return { heterogeneousProvider, runtimeBackend };
 +};
 diff --git a/src/store/chat/slices/agentRun/actions/entries/conversationControl.ts b/src/store/chat/slices/agentRun/actions/entries/conversationControl.ts
-index 9274a3b126..9aa07f4897 100644
+index 0848f7480f..487056bb9a 100644
 --- a/src/store/chat/slices/agentRun/actions/entries/conversationControl.ts
 +++ b/src/store/chat/slices/agentRun/actions/entries/conversationControl.ts
 @@ -35,6 +35,7 @@ import {
@@ -22792,7 +22792,7 @@ index 9274a3b126..9aa07f4897 100644
  import { createInterventionProjection } from './interventionProjection';
  import { submitRemoteHeteroIntervention } from './remoteHeteroIntervention';
  
-@@ -253,36 +254,6 @@ export class ConversationControlActionImpl {
+@@ -261,36 +262,6 @@ export class ConversationControlActionImpl {
      return !!status && status !== 'disconnected';
    };
  
@@ -22829,7 +22829,7 @@ index 9274a3b126..9aa07f4897 100644
    /**
     * Local tool-interaction resumes are continuations of the original request.
     * Preserve the request trigger so downstream chat requests keep the same
-@@ -1657,6 +1628,9 @@ export class ConversationControlActionImpl {
+@@ -1655,6 +1626,9 @@ export class ConversationControlActionImpl {
      // remote callback. The server still authorizes the operation independently.
      const { messageOperationMap } = this.#get();
      const candidateOperationId =
@@ -22839,7 +22839,7 @@ index 9274a3b126..9aa07f4897 100644
        (toolMessage.parentId && messageOperationMap?.[toolMessage.parentId]) ??
        messageOperationMap?.[toolMessageId] ??
        originalIntervention?.operationId;
-@@ -1672,8 +1646,10 @@ export class ConversationControlActionImpl {
+@@ -1670,8 +1644,10 @@ export class ConversationControlActionImpl {
      // Resolve the runtime execution op before choosing IPC vs remote transport.
      // For local CC this is `execHeterogeneousAgent`; for gateway/device runs
      // this is `execServerAgentRuntime`.
