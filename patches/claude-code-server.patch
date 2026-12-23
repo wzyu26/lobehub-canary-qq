@@ -14913,10 +14913,10 @@ index 4ec44df01d..1fad49cead 100644
    const originalServiceUserId = process.env.MEMORY_EXTRACTION_HOURLY_TASK_USER_ID;
    const originalQstashToken = process.env.QSTASH_TOKEN;
 diff --git a/apps/server/src/services/memory/userMemory/extract/workflow.ts b/apps/server/src/services/memory/userMemory/extract/workflow.ts
-index ad2986e70e..94d669c49c 100644
+index da3ce2bb3d..758e51ec4f 100644
 --- a/apps/server/src/services/memory/userMemory/extract/workflow.ts
 +++ b/apps/server/src/services/memory/userMemory/extract/workflow.ts
-@@ -55,6 +55,9 @@ const getProcessUserTopicsFlowControl = (): FlowControl => {
+@@ -56,6 +56,9 @@ const getProcessUserTopicsFlowControl = (): FlowControl => {
  const buildHourlyChildWorkflowRunId = (entryWorkflowRunId: string) =>
    `memory-user-memory-hourly-${entryWorkflowRunId.replaceAll(/[^\w-]/g, '_')}`;
  
@@ -14926,7 +14926,7 @@ index ad2986e70e..94d669c49c 100644
  const getWorkflowUrl = (path: string, baseUrl: string) => {
    const url = new URL(path, baseUrl);
  
-@@ -249,7 +252,7 @@ export class MemoryExtractionWorkflowService {
+@@ -250,7 +253,7 @@ export class MemoryExtractionWorkflowService {
      return this.getClient().trigger({
        body: payload,
        flowControl: {
@@ -14935,7 +14935,7 @@ index ad2986e70e..94d669c49c 100644
          // NOTICE: Each process-topics workflow currently invokes topic workflows sequentially.
          // Parallelism 20 therefore bounds each user's active topic extraction workflows to 20.
          // If process-topics changes back to parallel per-topic invoke, divide this number by
-@@ -278,7 +281,7 @@ export class MemoryExtractionWorkflowService {
+@@ -279,7 +282,7 @@ export class MemoryExtractionWorkflowService {
        // monopolize extraction. Serve-side flow control (processTopicWorkflowOptions) additionally
        // keeps this workflow's own step-continuation messages out of the shared "$" (unbound) bucket.
        flowControl: {
@@ -14944,7 +14944,7 @@ index ad2986e70e..94d669c49c 100644
          parallelism: 5,
        } satisfies FlowControl,
        headers: options?.extraHeaders,
-@@ -321,7 +324,7 @@ export class MemoryExtractionWorkflowService {
+@@ -354,7 +357,7 @@ export class MemoryExtractionWorkflowService {
      return this.getClient().trigger({
        body: { hourlyTaskId: options?.hourlyTaskId, userIds: [userId] },
        flowControl: {
@@ -17247,17 +17247,22 @@ index 0000000000..8d3cf1b1c2
 +  }
 +}
 diff --git a/packages/database/src/models/topic/memoryExtractor.ts b/packages/database/src/models/topic/memoryExtractor.ts
-index fbe3f55fc4..2f94016164 100644
+index 14551de834..191d13eabd 100644
 --- a/packages/database/src/models/topic/memoryExtractor.ts
 +++ b/packages/database/src/models/topic/memoryExtractor.ts
-@@ -1,11 +1,16 @@
--import { and, count, eq, gt, gte, lte, ne, or, sql } from 'drizzle-orm';
-+import { and, count, desc, eq, gte, lt, lte, ne, or, sql } from 'drizzle-orm';
- 
--import { topics } from '../../schemas';
-+import { messages, topics } from '../../schemas';
- import { notEvalTopic } from '../../utils/evalTopic';
- import { notChannelTopic } from '../../utils/topicVisibility';
+@@ -5,10 +5,10 @@ import {
+   count,
+   desc,
+   eq,
+-  gt,
+   gte,
+   inArray,
+   isNull,
++  lt,
+   lte,
+   max,
+   ne,
+@@ -22,6 +22,11 @@ import { notChannelTopic } from '../../utils/topicVisibility';
  import type { TopicModelContext } from './context';
  import type { ListTopicsForMemoryExtractorCursor } from './types';
  
@@ -17269,7 +17274,7 @@ index fbe3f55fc4..2f94016164 100644
  export const listTopicsForMemoryExtractor = async (
    ctx: TopicModelContext,
    options: {
-@@ -16,12 +21,21 @@ export const listTopicsForMemoryExtractor = async (
+@@ -32,12 +37,21 @@ export const listTopicsForMemoryExtractor = async (
      startDate?: Date;
    } = {},
  ) => {
@@ -17293,7 +17298,7 @@ index fbe3f55fc4..2f94016164 100644
          ),
        )
      : undefined;
-@@ -34,7 +48,7 @@ export const listTopicsForMemoryExtractor = async (
+@@ -50,7 +64,7 @@ export const listTopicsForMemoryExtractor = async (
        userId: true,
      },
      limit: options.limit,
@@ -17302,7 +17307,7 @@ index fbe3f55fc4..2f94016164 100644
      where: and(
        ctx.ownership(),
        // Share-visitor conversations are not the creator's own speech — never
-@@ -52,6 +66,15 @@ export const listTopicsForMemoryExtractor = async (
+@@ -68,6 +82,15 @@ export const listTopicsForMemoryExtractor = async (
            // expression crashes the production engine (see the note on the class).
            // A null `metadata` extracts to '' here too, so this covers it.
            sql`COALESCE(${topics.metadata}->>'userMemoryExtractStatus', '') <> 'completed'`,
