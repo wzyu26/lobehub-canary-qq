@@ -8178,10 +8178,10 @@ index 0000000000..c74f6d678f
 +  }),
 +});
 diff --git a/apps/server/src/routers/lambda/index.ts b/apps/server/src/routers/lambda/index.ts
-index 82fd7ace7b..b75c950074 100644
+index fcf6cc8f82..a02dc7a5c2 100644
 --- a/apps/server/src/routers/lambda/index.ts
 +++ b/apps/server/src/routers/lambda/index.ts
-@@ -61,6 +61,7 @@ import { briefRouter } from './brief';
+@@ -62,6 +62,7 @@ import { briefRouter } from './brief';
  import { canvasRouter } from './canvas';
  import { changelogRouter } from './changelog';
  import { chunkRouter } from './chunk';
@@ -8189,7 +8189,7 @@ index 82fd7ace7b..b75c950074 100644
  import { comfyuiRouter } from './comfyui';
  import { composioRouter } from './composio';
  import { configRouter } from './config';
-@@ -184,6 +185,7 @@ export const lambdaRouter = router({
+@@ -185,6 +186,7 @@ export const lambdaRouter = router({
    auth: authRouter,
    tts: ttsRouter,
    chunk: chunkRouter,
@@ -8198,7 +8198,7 @@ index 82fd7ace7b..b75c950074 100644
    config: configRouter,
    connector: connectorRouter,
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts
-index 953b8d0bf0..8ce9628ebc 100644
+index 6a0be4a44f..44fd2f5920 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/createOperation.ts
 @@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
@@ -8210,7 +8210,7 @@ index 953b8d0bf0..8ce9628ebc 100644
  import debug from 'debug';
  
  import {
-@@ -150,6 +150,10 @@ export async function createOperation(
+@@ -154,6 +154,10 @@ export async function createOperation(
        chatGroupId: appContext?.groupId ?? null,
        maxSteps,
        metadata: {
@@ -8221,7 +8221,7 @@ index 953b8d0bf0..8ce9628ebc 100644
          ...(durableHooks.length > 0 && { _hooks: durableHooks }),
          ...(appContext?.apiKeyId ? { apiKeyId: appContext.apiKeyId } : {}),
          ...(appContext?.oauthClientId ? { clientId: appContext.oauthClientId } : {}),
-@@ -395,7 +399,7 @@ export async function createOperation(
+@@ -399,7 +403,7 @@ export async function createOperation(
      let messageId: string | undefined;
      let autoStarted = false;
  
@@ -8231,10 +8231,10 @@ index 953b8d0bf0..8ce9628ebc 100644
          ? deriveAgentInterventionQueueDeduplicationId(operationId, initialStepCount)
          : undefined;
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
-index 1759e96733..1ac9a715c7 100644
+index a83b4223f2..809acdf268 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/executeStep/index.ts
-@@ -262,6 +262,10 @@ export async function executeStep(
+@@ -264,6 +264,10 @@ export async function executeStep(
        }
        stopRunSlotLease = startRunSlotLease(deps.userId, agentState);
  
@@ -8262,10 +8262,10 @@ index efdd39af45..e6e837872f 100644
      return computeDeviceContext(this.context, ...args);
    }
 diff --git a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts
-index 83f8b644d0..5543d6c4de 100644
+index 152a509040..711e5d7cd3 100644
 --- a/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts
 +++ b/apps/server/src/services/agentRuntime/AgentRuntimeService/operationControl.ts
-@@ -130,11 +130,43 @@ export async function interruptOperation(
+@@ -131,11 +131,43 @@ export async function interruptOperation(
    operationId: string,
  ): Promise<boolean> {
    const state = await deps.coordinator.loadAgentState(operationId);
@@ -8472,10 +8472,10 @@ index 0000000000..aad0041938
 +  });
 +});
 diff --git a/apps/server/src/services/agentRuntime/CompletionLifecycle/index.ts b/apps/server/src/services/agentRuntime/CompletionLifecycle/index.ts
-index f4334af07d..67c43695c1 100644
+index effcd58991..af42ff2299 100644
 --- a/apps/server/src/services/agentRuntime/CompletionLifecycle/index.ts
 +++ b/apps/server/src/services/agentRuntime/CompletionLifecycle/index.ts
-@@ -150,6 +150,7 @@ export class CompletionLifecycle {
+@@ -137,6 +137,7 @@ export class CompletionLifecycle {
    private readonly messageModel: MessageModel;
    private readonly agentOperationModel: AgentOperationModel;
    private readonly workspaceId?: string;
@@ -8483,7 +8483,7 @@ index f4334af07d..67c43695c1 100644
    /**
     * In-flight verify-plan instantiations started in {@link recordStart}, keyed by
     * operationId. `dispatchHooks` awaits the matching one before running the
-@@ -170,6 +171,8 @@ export class CompletionLifecycle {
+@@ -157,6 +158,8 @@ export class CompletionLifecycle {
      private readonly userId: string,
      workspaceId?: string,
      options?: {
@@ -8492,7 +8492,7 @@ index f4334af07d..67c43695c1 100644
        /**
         * Opt IN to agent-share visitor rows on this service's `messageModel`.
         * Reserved for share-runtime callers driving a visitor turn under the
-@@ -180,6 +183,7 @@ export class CompletionLifecycle {
+@@ -167,6 +170,7 @@ export class CompletionLifecycle {
        onTopicRunSettled?: TopicRunSettledHandler;
      },
    ) {
@@ -8500,7 +8500,7 @@ index f4334af07d..67c43695c1 100644
      this.workspaceId = workspaceId;
      this.includeShareVisitor = options?.includeShareVisitor ?? false;
      this.onTopicRunSettled = options?.onTopicRunSettled;
-@@ -195,12 +199,20 @@ export class CompletionLifecycle {
+@@ -182,12 +186,20 @@ export class CompletionLifecycle {
     * The instance state the extracted completion steps read. Built per call so
     * the steps always see the current models.
     */
@@ -8525,7 +8525,7 @@ index f4334af07d..67c43695c1 100644
        userId: this.userId,
        workspaceId: this.workspaceId,
      };
-@@ -238,7 +250,7 @@ export class CompletionLifecycle {
+@@ -237,7 +249,7 @@ export class CompletionLifecycle {
        this.verifyPlanInstantiations.set(
          params.operationId,
          instantiateVerifyPlanOnStart(
@@ -8534,7 +8534,7 @@ index f4334af07d..67c43695c1 100644
            this.userId,
            { operationId: params.operationId, taskId: params.taskId },
            this.workspaceId,
-@@ -660,8 +672,10 @@ export class CompletionLifecycle {
+@@ -666,8 +678,10 @@ export class CompletionLifecycle {
            // request (proxy timeout, function limit) leaves the round claimed and
            // never judged. The gate runs in its own QStash delivery instead, which
            // also collapses a producer's retried completions into one gate.
@@ -8546,7 +8546,7 @@ index f4334af07d..67c43695c1 100644
              runOrigin.userId || this.userId,
              {
                deliverable: event.lastAssistantContent ?? '',
-@@ -676,11 +690,11 @@ export class CompletionLifecycle {
+@@ -682,11 +696,11 @@ export class CompletionLifecycle {
        if (reason === 'error' || reason === 'interrupted') {
          after(async () => {
            const userId = runOrigin.userId || this.userId;
@@ -8560,7 +8560,7 @@ index f4334af07d..67c43695c1 100644
          });
        }
  
-@@ -770,7 +784,7 @@ export class CompletionLifecycle {
+@@ -776,7 +790,7 @@ export class CompletionLifecycle {
      event: { agentId?: string; duration?: number; lastAssistantContent?: string; topicId?: string },
      runOrigin: { trigger?: unknown; userId?: string } | undefined,
    ): Promise<void> {
@@ -8784,7 +8784,7 @@ index bbdef4b34a..d1d6302470 100644
    const { discovery, initialContext, prep } = await traceSendStage('operation_init', () =>
      runOperationInit(
 diff --git a/apps/server/src/services/aiAgent/pipeline/execTurn.ts b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
-index 8dc7c545d9..641d2db71f 100644
+index e65b3304c7..c72ce07281 100644
 --- a/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 +++ b/apps/server/src/services/aiAgent/pipeline/execTurn.ts
 @@ -9,6 +9,7 @@ import type {
@@ -8881,7 +8881,7 @@ index 8dc7c545d9..641d2db71f 100644
      viewedGoal: appContext?.viewedGoal,
    });
  
-@@ -996,7 +1024,7 @@ export const execAgentTurn = async (
+@@ -993,7 +1021,7 @@ export const execAgentTurn = async (
  
    // 19. Create the operation via AgentRuntimeService, persist the reconnect
    // marker, and mint the gateway token (see `pipeline/startOperation`).
@@ -8890,7 +8890,7 @@ index 8dc7c545d9..641d2db71f 100644
      startOperation(
        {
          agentRuntimeService: deps.agentRuntimeService,
-@@ -1019,7 +1047,7 @@ export const execAgentTurn = async (
+@@ -1016,7 +1044,7 @@ export const execAgentTurn = async (
          approvalSourceOperationId,
          approvalSourceToolMessageIds,
          autoSkillIds,
@@ -8899,7 +8899,7 @@ index 8dc7c545d9..641d2db71f 100644
          onOperationCreated,
          markTopicRunning: params.markTopicRunning,
          // From here the run's completion releases the slot and settles the
-@@ -1068,5 +1096,33 @@ export const execAgentTurn = async (
+@@ -1065,5 +1093,33 @@ export const execAgentTurn = async (
        },
      ),
    );
@@ -14954,7 +14954,7 @@ index ad2986e70e..94d669c49c 100644
        } satisfies FlowControl,
        headers: options?.extraHeaders,
 diff --git a/docs/development/database-schema.dbml b/docs/development/database-schema.dbml
-index f940d51cd3..8f6293d72b 100644
+index 04926b8425..391ae624ee 100644
 --- a/docs/development/database-schema.dbml
 +++ b/docs/development/database-schema.dbml
 @@ -2134,6 +2134,87 @@ table chat_groups_agents {
@@ -15046,10 +15046,10 @@ index f940d51cd3..8f6293d72b 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index e45d4fa153..9abed43d6a 100644
+index 5db25a35b2..a5ae706da0 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
-@@ -231,6 +231,63 @@
+@@ -230,6 +230,63 @@
    "claudeCodeInstallGuide.menuNotification.title": "Claude Code CLI not found",
    "claudeCodeInstallGuide.reason": "LobeHub could not start Claude Code: {{message}}",
    "claudeCodeInstallGuide.title": "Install Claude Code CLI",
@@ -15126,10 +15126,10 @@ index b8fd883423..f5e8f52da0 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index 8affbfaba5..8bb65492f0 100644
+index fe8b4a4eb7..b03d8fbf86 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
-@@ -231,6 +231,63 @@
+@@ -230,6 +230,63 @@
    "claudeCodeInstallGuide.menuNotification.title": "未找到 Claude Code CLI",
    "claudeCodeInstallGuide.reason": "LobeHub 无法启动 Claude Code：{{message}}",
    "claudeCodeInstallGuide.title": "安装 Claude Code CLI",
@@ -15321,7 +15321,7 @@ index 9fdd5e23d3..fd6c00b61f 100644
      state: AgentState,
    ): Promise<[ChatToolPayload[], ChatToolPayload[]]> {
 diff --git a/packages/agent-runtime/src/types/state.ts b/packages/agent-runtime/src/types/state.ts
-index 76b2b74320..d16a132cd2 100644
+index 8fb78b87fd..c838c94891 100644
 --- a/packages/agent-runtime/src/types/state.ts
 +++ b/packages/agent-runtime/src/types/state.ts
 @@ -18,6 +18,7 @@ import type {
@@ -17319,7 +17319,7 @@ index fbe3f55fc4..2f94016164 100644
      ),
    });
 diff --git a/packages/database/src/models/user.ts b/packages/database/src/models/user.ts
-index a6c1e66fb8..5ccde2eab4 100644
+index fb5ec9ed73..f433dbb146 100644
 --- a/packages/database/src/models/user.ts
 +++ b/packages/database/src/models/user.ts
 @@ -110,6 +110,29 @@ interface LastActiveAtTransition {
@@ -17352,7 +17352,7 @@ index a6c1e66fb8..5ccde2eab4 100644
  export class UserModel {
    private userId: string;
    private db: LobeChatDatabase;
-@@ -1069,12 +1092,7 @@ export class UserModel {
+@@ -1071,12 +1094,7 @@ export class UserModel {
      db: LobeChatDatabase,
      options: ListUsersForMemoryExtractorOptions = {},
    ) => {
@@ -17366,7 +17366,7 @@ index a6c1e66fb8..5ccde2eab4 100644
  
      const whitelistCondition =
        options.whitelist && options.whitelist.length > 0
-@@ -1086,7 +1104,7 @@ export class UserModel {
+@@ -1088,7 +1106,7 @@ export class UserModel {
      return db.query.users.findMany({
        columns: { createdAt: true, id: true },
        limit: options.limit,
@@ -17375,7 +17375,7 @@ index a6c1e66fb8..5ccde2eab4 100644
        where,
      });
    };
-@@ -1095,12 +1113,7 @@ export class UserModel {
+@@ -1097,12 +1115,7 @@ export class UserModel {
      db: LobeChatDatabase,
      options: ListUsersForHourlyMemoryExtractorOptions = {},
    ) => {
@@ -17389,7 +17389,7 @@ index a6c1e66fb8..5ccde2eab4 100644
  
      const whitelistCondition =
        options.whitelist && options.whitelist.length > 0
-@@ -1139,7 +1152,7 @@ export class UserModel {
+@@ -1141,7 +1154,7 @@ export class UserModel {
            hasChattedTopicCondition,
          ),
        )
@@ -18568,10 +18568,10 @@ index b8ea747082..36ac77d671 100644
    return createAcpSpawnHandle(bridge, session, undefined, {
      sendUserMessage: async (followUp, sendOptions) => {
 diff --git a/packages/heterogeneous-agents/src/protocol/index.ts b/packages/heterogeneous-agents/src/protocol/index.ts
-index 42341f675a..6153158b0d 100644
+index 8c0792f54e..eaa71b8798 100644
 --- a/packages/heterogeneous-agents/src/protocol/index.ts
 +++ b/packages/heterogeneous-agents/src/protocol/index.ts
-@@ -29,6 +29,17 @@ export {
+@@ -35,6 +35,17 @@ export {
    type HeterogeneousPromptEngineInput,
    type HeterogeneousPromptImage,
  } from './promptEngine';
@@ -19416,7 +19416,7 @@ index f991f450d4..58a45d2d50 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index 74001775c3..db99837851 100644
+index 3bdaa01a1b..06723f3fef 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
 @@ -26,6 +26,90 @@ export default {
@@ -21176,6 +21176,26 @@ index e3d7706208..0f1c3629ba 100644
            </Flexbox>
          ))
        )}
+diff --git a/src/features/HeterogeneousAgent/AuthMode/index.tsx b/src/features/HeterogeneousAgent/AuthMode/index.tsx
+index 6e2986278a..97000da93e 100644
+--- a/src/features/HeterogeneousAgent/AuthMode/index.tsx
++++ b/src/features/HeterogeneousAgent/AuthMode/index.tsx
+@@ -198,6 +198,7 @@ export const useHeteroAuthRows = (agentId: string, canEdit: boolean): FormRows =
+     row(
+       modelLabel,
+       <ModelSelect
++        includeAssistantBackends={false}
+         initialWidth
+         disabled={!canEdit || !auth.providersAvailable}
+         placeholder={t('heterogeneousStatus.apiMode.modelPlaceholder')}
+@@ -221,6 +222,7 @@ export const useHeteroAuthRows = (agentId: string, canEdit: boolean): FormRows =
+       row(
+         t('heterogeneousStatus.apiMode.smallFastModel'),
+         <ModelSelect
++          includeAssistantBackends={false}
+           allowClear
+           initialWidth
+           disabled={!canEdit}
 diff --git a/src/features/LobeBench/BenchmarkStandardFields.tsx b/src/features/LobeBench/BenchmarkStandardFields.tsx
 index e07476164f..469381b488 100644
 --- a/src/features/LobeBench/BenchmarkStandardFields.tsx
@@ -22299,19 +22319,19 @@ index d17306102e..320a306da1 100644
  export interface MessageListQueryContext {
    agentId?: string | null;
 diff --git a/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx b/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
-index 70150a9580..eb978f3c66 100644
+index ada8799a6a..7691cc7703 100644
 --- a/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
 +++ b/src/routes/(main)/agent/profile/features/EngineEditor/index.tsx
-@@ -25,6 +25,8 @@ import HeteroDefaultSelection, {
- } from '@/features/HeterogeneousAgent/DefaultSelection';
- import ReasoningEffortSelect from '@/features/ModelSelect/ReasoningEffortSelect';
+@@ -28,6 +28,8 @@ import ReasoningEffortSelect, {
+   useHasReasoningEffortSelect,
+ } from '@/features/ModelSelect/ReasoningEffortSelect';
  import ModelSwitchPanel from '@/features/ModelSwitchPanel';
 +import { claudeCodeAvailabilityNotice } from '@/hooks/claudeCodeModels';
 +import { useClaudeCodeModels } from '@/hooks/useClaudeCodeModels';
  import { useEnabledChatModels } from '@/hooks/useEnabledChatModels';
  import { usePermission } from '@/hooks/usePermission';
  import { useAgentStore } from '@/store/agent';
-@@ -43,17 +45,29 @@ const EngineEditor = memo(() => {
+@@ -46,18 +48,30 @@ const EngineEditor = memo(() => {
    const shareModelExempt = useAgentStore(
      agentByIdSelectors.isAgentShareModelRestrictionExemptById(agentId),
    );
@@ -22334,6 +22354,7 @@ index 70150a9580..eb978f3c66 100644
    const selectedModel = useAiInfraStore(
      aiModelSelectors.getEnabledModelById(config?.model ?? '', config?.provider ?? ''),
    );
+   const hasReasoningEffortSelect = useHasReasoningEffortSelect(config?.model, config?.provider);
    const isWorkspaceAgent = useAgentStore(agentByIdSelectors.isWorkspaceAgentById(agentId));
    const updateAgentConfigById = useAgentStore((s) => s.updateAgentConfigById);
 -  const isHeterogeneous = useAgentStore(agentSelectors.isCurrentAgentHeterogeneous);
@@ -22346,7 +22367,7 @@ index 70150a9580..eb978f3c66 100644
    const heterogeneousProvider = config?.agencyConfig?.heterogeneousProvider;
    const driverName = heterogeneousProvider
      ? HETEROGENEOUS_TYPE_LABELS[heterogeneousProvider.type]
-@@ -195,7 +209,7 @@ const EngineEditor = memo(() => {
+@@ -181,7 +195,7 @@ const EngineEditor = memo(() => {
                        placement={'bottomRight'}
                        provider={config?.provider}
                        notice={
@@ -22355,7 +22376,7 @@ index 70150a9580..eb978f3c66 100644
                            <Alert
                              showIcon
                              title={t('share.settings.modelRestriction.title', { ns: 'agent' })}
-@@ -204,7 +218,13 @@ const EngineEditor = memo(() => {
+@@ -190,7 +204,13 @@ const EngineEditor = memo(() => {
                                ns: 'agent',
                              })}
                            />
@@ -22370,7 +22391,7 @@ index 70150a9580..eb978f3c66 100644
                        }
                        onModelChange={async (value) => {
                          if (canEdit) await updateAgentConfigById(agentId, value);
-@@ -212,7 +232,7 @@ const EngineEditor = memo(() => {
+@@ -198,7 +218,7 @@ const EngineEditor = memo(() => {
                      >
                        <Button disabled={!canEdit}>
                          <ModelIcon model={config?.model} size={ICON_SIZE.xl} />
@@ -22379,26 +22400,6 @@ index 70150a9580..eb978f3c66 100644
                          <ChevronDown size="1em" />
                        </Button>
                      </ModelSwitchPanel>
-diff --git a/src/routes/(main)/agent/profile/features/ProfileEditor/HeterogeneousAgentStatusCard.tsx b/src/routes/(main)/agent/profile/features/ProfileEditor/HeterogeneousAgentStatusCard.tsx
-index c53b03e82f..1dedf4b348 100644
---- a/src/routes/(main)/agent/profile/features/ProfileEditor/HeterogeneousAgentStatusCard.tsx
-+++ b/src/routes/(main)/agent/profile/features/ProfileEditor/HeterogeneousAgentStatusCard.tsx
-@@ -877,6 +877,7 @@ const CliHeterogeneousAgentStatusCard = memo<HeterogeneousAgentStatusCardProps>(
-                 {t('heterogeneousStatus.apiMode.model')}
-               </Text>
-               <ModelSelect
-+                includeAssistantBackends={false}
-                 initialWidth
-                 disabled={!canEdit || !apiModeAvailable}
-                 placeholder={t('heterogeneousStatus.apiMode.modelPlaceholder')}
-@@ -920,6 +921,7 @@ const CliHeterogeneousAgentStatusCard = memo<HeterogeneousAgentStatusCardProps>(
-               </Text>
-               <Flexbox gap={4} style={{ flex: 1, minWidth: 0 }}>
-                 <ModelSelect
-+                  includeAssistantBackends={false}
-                   allowClear
-                   initialWidth
-                   disabled={!canEdit}
 diff --git a/src/routes/(main)/agent/profile/features/ProfileEditor/WorkspaceAgentModelPolicy.tsx b/src/routes/(main)/agent/profile/features/ProfileEditor/WorkspaceAgentModelPolicy.tsx
 index 3becd8f4fa..c9787b7f35 100644
 --- a/src/routes/(main)/agent/profile/features/ProfileEditor/WorkspaceAgentModelPolicy.tsx

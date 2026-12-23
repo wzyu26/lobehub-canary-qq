@@ -33,7 +33,12 @@ last = journal['entries'][-1]
 index = last['idx'] + 1
 tag = f'{index:04d}_claude_code_server_backend'
 
-snapshot = json.loads((meta / f"{last['idx']:04d}_snapshot.json").read_text(encoding='utf-8'))
+# Upstream does not always ship a snapshot with its migration; build on the newest one.
+snapshot_path = max(
+    (p for p in meta.glob('[0-9][0-9][0-9][0-9]_snapshot.json') if int(p.name[:4]) <= last['idx']),
+    key=lambda p: int(p.name[:4]),
+)
+snapshot = json.loads(snapshot_path.read_text(encoding='utf-8'))
 tables = json.loads((root / 'patches/claude-code-tables.json').read_text(encoding='utf-8'))
 if tables.keys() & snapshot['tables'].keys():
     raise SystemExit('Upstream now defines a Claude Code table. Review before publishing.')
