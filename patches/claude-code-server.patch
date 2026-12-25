@@ -7907,7 +7907,7 @@ index 0000000000..0fdb5ed3d5
 +  })
 +  .strict();
 diff --git a/apps/server/src/router-hono/index.ts b/apps/server/src/router-hono/index.ts
-index 86af741fed..c0a7f15a34 100644
+index 4b9941c616..78d3976521 100644
 --- a/apps/server/src/router-hono/index.ts
 +++ b/apps/server/src/router-hono/index.ts
 @@ -7,6 +7,7 @@ import { honoExtensions } from '@/server/router-hono/extensions';
@@ -7918,7 +7918,7 @@ index 86af741fed..c0a7f15a34 100644
  import composio from './composio';
  import device from './device';
  import devtools from './devtools';
-@@ -42,6 +43,7 @@ export const routeModuleLoaders = Object.assign(
+@@ -43,6 +44,7 @@ export const routeModuleLoaders = Object.assign(
  export const routeTemplates = [
    '/health',
    '/api/agent/[[...route]]',
@@ -7926,7 +7926,7 @@ index 86af741fed..c0a7f15a34 100644
    '/api/acceptance-review/[...route]',
    '/api/composio/[...route]',
    '/api/dev/[...route]',
-@@ -78,6 +80,7 @@ for (const { app: mounted, path } of honoExtensions.mounts) {
+@@ -80,6 +82,7 @@ for (const { app: mounted, path } of honoExtensions.mounts) {
  
  app.all('/api/agent', (c) => agent.fetch(c.req.raw));
  app.all('/api/agent/*', (c) => agent.fetch(c.req.raw));
@@ -14958,7 +14958,7 @@ index da3ce2bb3d..758e51ec4f 100644
        } satisfies FlowControl,
        headers: options?.extraHeaders,
 diff --git a/docs/development/database-schema.dbml b/docs/development/database-schema.dbml
-index ee7189057f..ee83da8848 100644
+index 983b9dc7c2..d3848c5ab9 100644
 --- a/docs/development/database-schema.dbml
 +++ b/docs/development/database-schema.dbml
 @@ -2134,6 +2134,87 @@ table chat_groups_agents {
@@ -15050,7 +15050,7 @@ index ee7189057f..ee83da8848 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index 9a49bb5e50..a3da9ca588 100644
+index 4add702810..d65c3b5e4a 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
 @@ -230,6 +230,63 @@
@@ -15130,7 +15130,7 @@ index b8fd883423..f5e8f52da0 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index 640061406d..0092d0bbd9 100644
+index 39e8a5f2f6..4fc4e9c50e 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
 @@ -230,6 +230,63 @@
@@ -18078,7 +18078,7 @@ index 0000000000..1876e3da64
 +  });
 +});
 diff --git a/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.ts b/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.ts
-index e7116ae833..43ffa115c9 100644
+index 2cad33bd33..cc9391efdf 100644
 --- a/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.ts
 +++ b/packages/heterogeneous-agents/src/builtinMcp/LobeBuiltinMcpServer.ts
 @@ -16,6 +16,8 @@ import {
@@ -18098,10 +18098,10 @@ index e7116ae833..43ffa115c9 100644
  }
  
  /**
-@@ -103,9 +106,12 @@ interface RegisteredOperation {
-   builtinTools?: HeteroBuiltinTools;
-   callerToolBridge?: CallerToolBridge;
+@@ -105,9 +108,12 @@ interface RegisteredOperation {
    callerTools?: HeteroCallerTool[];
+   /** Operation-specific extra tools (e.g. Brain-Hand proxy tools for this run). */
+   extraTools?: McpExtraTool[];
 +  includeAskUser: boolean;
 +  resolveToolCallId?: McpOperationOptions['resolveToolCallId'];
 +  tools?: PreparedMcpOperationTool[];
@@ -18112,7 +18112,7 @@ index e7116ae833..43ffa115c9 100644
    builtinTools?: HeteroBuiltinTools;
    callerToolBridge?: CallerToolBridge;
    callerTools?: HeteroCallerTool[];
-@@ -180,7 +186,7 @@ export class LobeBuiltinMcpServer {
+@@ -184,7 +190,7 @@ export class LobeBuiltinMcpServer {
      const httpServer = http.createServer(async (req, res) => {
        // Only the `/mcp` path is part of our contract. Anything else is
        // either a misroute or a probe — answer with 404 so it's loud.
@@ -18121,7 +18121,7 @@ index e7116ae833..43ffa115c9 100644
          res.writeHead(404, { 'content-type': 'text/plain' });
          res.end('Not Found');
          return;
-@@ -193,6 +199,21 @@ export class LobeBuiltinMcpServer {
+@@ -197,6 +203,21 @@ export class LobeBuiltinMcpServer {
        const parsed = new URL(req.url, 'http://127.0.0.1');
        const opId = parsed.searchParams.get('op') ?? undefined;
  
@@ -18143,7 +18143,7 @@ index e7116ae833..43ffa115c9 100644
        // The MCP transport reads from req directly. We only need to extract
        // the JSON body for POST requests so it can be passed in.
        let body: unknown;
-@@ -271,11 +292,24 @@ export class LobeBuiltinMcpServer {
+@@ -275,11 +296,25 @@ export class LobeBuiltinMcpServer {
      bridge?: AskUserBridge,
      options: RegisterOperationOptions = {},
    ): AskUserBridge {
@@ -18162,6 +18162,7 @@ index e7116ae833..43ffa115c9 100644
 +      builtinTools: options.builtinTools,
 +      callerToolBridge: options.callerToolBridge,
 +      callerTools: options.callerTools,
++      extraTools: options.extraTools,
 +      includeAskUser,
 +      resolveToolCallId: options.resolveToolCallId,
 +      tools,
@@ -18169,7 +18170,7 @@ index e7116ae833..43ffa115c9 100644
      return created;
    }
  
-@@ -287,7 +321,14 @@ export class LobeBuiltinMcpServer {
+@@ -291,7 +326,14 @@ export class LobeBuiltinMcpServer {
      this.operations.delete(operationId);
      // Drop the reverse mapping for any sessions that were bound to this op.
      for (const [sid, oid] of this.sessionIdToOpId) {
@@ -18185,7 +18186,7 @@ index e7116ae833..43ffa115c9 100644
      }
    }
  
-@@ -327,16 +368,19 @@ export class LobeBuiltinMcpServer {
+@@ -331,16 +373,19 @@ export class LobeBuiltinMcpServer {
      body: unknown,
    ): Promise<NodeStreamableHTTPServerTransport | undefined> {
      const sessionId = (req.headers['mcp-session-id'] as string | undefined) ?? undefined;
@@ -18207,7 +18208,7 @@ index e7116ae833..43ffa115c9 100644
      }
  
      return undefined;
-@@ -348,19 +392,24 @@ export class LobeBuiltinMcpServer {
+@@ -352,20 +397,25 @@ export class LobeBuiltinMcpServer {
     * the `onsessioninitialized` callback, so every subsequent request
     * tagged with that sessionId routes back here without reconstruction.
     */
@@ -18229,6 +18230,8 @@ index e7116ae833..43ffa115c9 100644
 +      for (const tool of operation.tools) this.registerOperationTool(mcp, tool, operation);
 +    } else if (includeBuiltins) {
        for (const tool of this.options.extraTools ?? []) this.registerExtraTool(mcp, tool);
+-      for (const tool of op?.extraTools ?? []) this.registerExtraTool(mcp, tool);
++      for (const tool of operation.extraTools ?? []) this.registerExtraTool(mcp, tool);
      }
 -    if (op?.callerToolBridge) {
 -      for (const tool of op.callerTools ?? [])
@@ -18239,7 +18242,7 @@ index e7116ae833..43ffa115c9 100644
      }
  
      const transport: NodeStreamableHTTPServerTransport = new NodeStreamableHTTPServerTransport({
-@@ -369,18 +418,18 @@ export class LobeBuiltinMcpServer {
+@@ -374,18 +424,18 @@ export class LobeBuiltinMcpServer {
          this.sessionIdToOpId.delete(sessionId);
        },
        onsessioninitialized: (sessionId: string) => {
@@ -18265,7 +18268,7 @@ index e7116ae833..43ffa115c9 100644
      return transport;
    }
  
-@@ -399,7 +448,7 @@ export class LobeBuiltinMcpServer {
+@@ -404,7 +454,7 @@ export class LobeBuiltinMcpServer {
        async (args, ctx) => {
          const sessionId = ctx.sessionId;
          const operationId = sessionId ? this.sessionIdToOpId.get(sessionId) : undefined;
@@ -18274,7 +18277,7 @@ index e7116ae833..43ffa115c9 100644
            return errorResult(
              "Missing 'op' query parameter on MCP server URL — producer should append ?op=<operationId>",
            );
-@@ -462,6 +511,67 @@ export class LobeBuiltinMcpServer {
+@@ -491,6 +541,67 @@ export class LobeBuiltinMcpServer {
      );
    }
  
@@ -18342,7 +18345,7 @@ index e7116ae833..43ffa115c9 100644
    private registerAskUserTool(mcp: McpServer) {
      mcp.registerTool(
        ASK_USER_TOOL_NAME,
-@@ -496,6 +606,9 @@ export class LobeBuiltinMcpServer {
+@@ -525,6 +636,9 @@ export class LobeBuiltinMcpServer {
          // existing tool message on the renderer side. Without this the
          // renderer can't tie the intervention card to its tool bubble.
          const toolCallId = typeof ccToolUseId === 'string' ? ccToolUseId : undefined;
@@ -18353,10 +18356,10 @@ index e7116ae833..43ffa115c9 100644
          // SSE keepalive: every progressIntervalMs send a progress
          // notification so CC's transport doesn't time out on long waits.
 diff --git a/packages/heterogeneous-agents/src/builtinMcp/index.ts b/packages/heterogeneous-agents/src/builtinMcp/index.ts
-index 7d016c8534..ad5946c474 100644
+index 140c7a648b..3ab91ad65c 100644
 --- a/packages/heterogeneous-agents/src/builtinMcp/index.ts
 +++ b/packages/heterogeneous-agents/src/builtinMcp/index.ts
-@@ -32,3 +32,8 @@ export {
+@@ -41,3 +41,8 @@ export {
    type LobeHubToolPort,
    type LobeHubToolSearchResult,
  } from './lobehubTools';
@@ -19425,7 +19428,7 @@ index f991f450d4..58a45d2d50 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index cf8fbc4fcc..bf3fac81cd 100644
+index b088570e4c..db585e9a00 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
 @@ -26,6 +26,90 @@ export default {
@@ -20014,7 +20017,7 @@ index 0000000000..b8cae3b308
 +  toolCallId: string;
 +}
 diff --git a/packages/types/src/index.ts b/packages/types/src/index.ts
-index c4b8bddf4b..8bf015ee46 100644
+index 96f0f23696..e7a2448a7f 100644
 --- a/packages/types/src/index.ts
 +++ b/packages/types/src/index.ts
 @@ -16,6 +16,7 @@ export * from './aiChat';
