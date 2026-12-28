@@ -84,10 +84,10 @@ index 0000000000..d9c8f162d0
 +    }),
 +});
 diff --git a/apps/server/src/routers/lambda/index.ts b/apps/server/src/routers/lambda/index.ts
-index fbba597daf..e04a6e0f0b 100644
+index 096f5a7fd6..0d67fa0514 100644
 --- a/apps/server/src/routers/lambda/index.ts
 +++ b/apps/server/src/routers/lambda/index.ts
-@@ -71,6 +71,7 @@ import { dashboardRouter } from './dashboard';
+@@ -74,6 +74,7 @@ import { dashboardRouter } from './dashboard';
  import { deviceRouter } from './device';
  import { deviceMetricRouter } from './deviceMetric';
  import { documentRouter } from './document';
@@ -95,7 +95,7 @@ index fbba597daf..e04a6e0f0b 100644
  import { documentCommentRouter } from './documentComment';
  import { documentLikeRouter } from './documentLike';
  import { environmentRouter } from './environment';
-@@ -193,6 +194,7 @@ export const lambdaRouter = router({
+@@ -200,6 +201,7 @@ export const lambdaRouter = router({
    device: deviceRouter,
    deviceMetric: deviceMetricRouter,
    document: documentRouter,
@@ -104,10 +104,10 @@ index fbba597daf..e04a6e0f0b 100644
    documentLike: documentLikeRouter,
    exporter: exporterRouter,
 diff --git a/locales/en-US/file.json b/locales/en-US/file.json
-index 24f9fe1a7f..8f90f1bc6f 100644
+index c3f36f2cb8..58ceca44b3 100644
 --- a/locales/en-US/file.json
 +++ b/locales/en-US/file.json
-@@ -329,6 +329,25 @@
+@@ -432,6 +432,25 @@
    "pageEditor.agentUnavailable.noGateway": "The agent can't edit pages until Gateway Mode is on. Ask your admin to turn it on.",
    "pageEditor.agentUnavailable.sandboxUnconfigured": "The agent can't edit pages until a sandbox is configured. Ask your admin to set one up.",
    "pageEditor.agentUnavailable.viewDocs": "View docs",
@@ -132,12 +132,12 @@ index 24f9fe1a7f..8f90f1bc6f 100644
 +  "pageEditor.aiComments.unanswered": "No answer yet.",
    "pageEditor.artifactTag": "Artifact",
    "pageEditor.autoSaveMessage": "Your page is saved automatically. No need to save manually.",
-   "pageEditor.charLimit.blockedDescription": "Changes are not saved. Shorten the page or upgrade your plan to keep editing.",
+   "pageEditor.chooseIcon": "Choose icon",
 diff --git a/locales/zh-CN/file.json b/locales/zh-CN/file.json
-index 4c6286150c..a9e3fcb80e 100644
+index ccb3e031ea..50f46a1c9c 100644
 --- a/locales/zh-CN/file.json
 +++ b/locales/zh-CN/file.json
-@@ -329,6 +329,25 @@
+@@ -432,6 +432,25 @@
    "pageEditor.agentUnavailable.noGateway": "开启 Gateway 模式后，Agent 才能编辑页面。请联系管理员开启。",
    "pageEditor.agentUnavailable.sandboxUnconfigured": "配置沙箱后，Agent 才能编辑页面。请联系管理员配置。",
    "pageEditor.agentUnavailable.viewDocs": "查看文档",
@@ -162,7 +162,7 @@ index 4c6286150c..a9e3fcb80e 100644
 +  "pageEditor.aiComments.unanswered": "还没有回答。",
    "pageEditor.artifactTag": "Artifact",
    "pageEditor.autoSaveMessage": "文稿会自动保存，无需手动保存",
-   "pageEditor.charLimit.blockedDescription": "改动未保存。请缩短页面内容，或升级套餐后继续编辑。",
+   "pageEditor.chooseIcon": "选择图标",
 diff --git a/packages/database/src/models/__tests__/documentAiComment.test.ts b/packages/database/src/models/__tests__/documentAiComment.test.ts
 new file mode 100644
 index 0000000000..19c0684d15
@@ -379,12 +379,12 @@ index 0000000000..1136ff3767
 +export type DocumentAiCommentItem = typeof documentAiComments.$inferSelect;
 +export type NewDocumentAiComment = typeof documentAiComments.$inferInsert;
 diff --git a/packages/locales/src/default/file.ts b/packages/locales/src/default/file.ts
-index da1029a0cf..c6f182bac8 100644
+index 9982962fb6..3ff3ac1414 100644
 --- a/packages/locales/src/default/file.ts
 +++ b/packages/locales/src/default/file.ts
-@@ -384,6 +384,27 @@ export default {
-   'pageEditor.charLimit.overDescription':
-     'Changes cannot be saved while the page is over the limit. Shorten the page or upgrade your plan.',
+@@ -481,6 +481,27 @@ export default {
+   'pageEditor.artifactTag': 'Artifact',
+   'pageEditor.autoSaveMessage': 'Your page is saved automatically. No need to save manually.',
    'pageEditor.chooseIcon': 'Choose icon',
 +  'pageEditor.aiComments.cancel': 'Cancel',
 +  'pageEditor.aiComments.defaultQuestion': 'Explain or comment on this passage.',
@@ -1813,7 +1813,7 @@ index 0000000000..ac4d980da4
 +
 +export type AICommentsState = ReturnType<typeof useAICommentsState>;
 diff --git a/src/features/PageEditor/Header/index.tsx b/src/features/PageEditor/Header/index.tsx
-index 8989510100..3ed2044f05 100644
+index edb612a1af..e86da6701c 100644
 --- a/src/features/PageEditor/Header/index.tsx
 +++ b/src/features/PageEditor/Header/index.tsx
 @@ -22,6 +22,7 @@ import { usePermission } from '@/hooks/usePermission';
@@ -1824,7 +1824,7 @@ index 8989510100..3ed2044f05 100644
  import { useDocumentComments } from '../DocumentComments/context';
  import EditingIndicator from '../EditingIndicator';
  import { useIsHtmlPage } from '../HtmlPageBody';
-@@ -66,6 +67,9 @@ const Header = memo(() => {
+@@ -72,6 +73,9 @@ const Header = memo(() => {
    // Comments exist only for workspace documents with a comments panel to show
    // them in; the provider is absent otherwise.
    const comments = useDocumentComments();
@@ -1834,7 +1834,7 @@ index 8989510100..3ed2044f05 100644
    const [isCommentsPanelOpen, setCommentsPanelOpen] = usePageEditorStore((s) => [
      s.commentsPanelOpen,
      s.setCommentsPanelOpen,
-@@ -135,7 +139,7 @@ const Header = memo(() => {
+@@ -147,7 +151,7 @@ const Header = memo(() => {
            >
              <ActionIcon icon={MoreHorizontal} size={headerActionSize} />
            </DropdownMenu>
@@ -1843,7 +1843,7 @@ index 8989510100..3ed2044f05 100644
              // The framed segment control only earns its frame with two
              // segments; a lone toggle (a personal page has no comments, a
              // viewer has no copilot) stays a plain icon.
-@@ -144,16 +148,18 @@ const Header = memo(() => {
+@@ -156,16 +160,18 @@ const Header = memo(() => {
                gap={2}
                className={
                  stylex.props(
@@ -1866,17 +1866,17 @@ index 8989510100..3ed2044f05 100644
                  />
                )}
 diff --git a/src/features/PageEditor/PageEditor.tsx b/src/features/PageEditor/PageEditor.tsx
-index 13073813ed..265672b8e4 100644
+index 9179d9311b..a8c12d6a4e 100644
 --- a/src/features/PageEditor/PageEditor.tsx
 +++ b/src/features/PageEditor/PageEditor.tsx
 @@ -5,6 +5,7 @@ import { cssVar, Flexbox } from '@lobehub/ui';
  import type { FC, MouseEvent, ReactNode, UIEvent } from 'react';
- import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
  
 +import { useActiveWorkspaceId } from '@/business/client/hooks/useActiveWorkspaceId';
  import PageEditorSkeleton from '@/components/Skeleton/PageEditor';
+ import { PAGE_COLUMN_WIDTH } from '@/const/layoutTokens';
  import type { ComposerTarget } from '@/features/Conversation/types';
- import CharLimitBanner from '@/features/EditorCanvas/CharLimitBanner';
 @@ -17,6 +18,8 @@ import { pageActions } from '@/store/page';
  import { isMobileSurface } from '@/utils/mobileSurface';
  import { StyleSheet } from '@/utils/styles';
@@ -1885,8 +1885,8 @@ index 13073813ed..265672b8e4 100644
 +import AICommentsPanel from './AIComments/Panel';
  import { focusEditorAtBlankPoint } from './blankAreaClick';
  import CollabBlockedBanner from './collab/CollabBlockedBanner';
- import { usePageCollabEligible, usePageCollabEnabled } from './collab/usePageCollab';
-@@ -154,6 +157,8 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+ import { useLoroCollab } from './collab/loroCollab';
+@@ -169,6 +172,8 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
    const { askCopilotTarget, header, fullWidthHeader, rightPanel } = props;
    const showRightPanel = rightPanel !== false;
    const mobile = isMobileSurface();
@@ -1895,41 +1895,44 @@ index 13073813ed..265672b8e4 100644
    const editable = usePageEditable();
    const editor = usePageEditorStore((s) => s.editor);
    const documentId = usePageEditorStore((s) => s.documentId);
-@@ -439,14 +444,25 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -466,17 +471,29 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
    // Comment state is hosted above every surface that reads it: the header's
    // toggle, the list below the body and the panel beside it share one set of
    // caches, and the panel's cards follow the body pane's scroll.
--  const withComments = (node: ReactNode) => (
--    <DocumentCommentsProvider
--      documentId={documentId}
--      paneRef={contentWrapperRef}
--      panelAvailable={showRightPanel}
--    >
--      {node}
--    </DocumentCommentsProvider>
 +  //
 +  // A page outside a Workspace has no human comments: its "Comment" action
 +  // asks the AI, and the answers are the comments (see `AIComments`).
-+  const withComments = (node: ReactNode) =>
-+    aiComments ? (
-+      <AICommentsProvider documentId={documentId}>{node}</AICommentsProvider>
-+    ) : (
-+      <DocumentCommentsProvider
-+        documentId={documentId}
-+        paneRef={contentWrapperRef}
-+        panelAvailable={showRightPanel}
-+      >
-+        {node}
-+      </DocumentCommentsProvider>
-+    );
+   const withComments = (node: ReactNode) => (
+     <PageScrollContainerContext value={contentWrapperRef}>
+-      <DocumentCommentsProvider
+-        documentId={documentId}
+-        paneRef={contentWrapperRef}
+-        panelAvailable={showRightPanel}
+-      >
+-        {node}
+-      </DocumentCommentsProvider>
++      {aiComments ? (
++        <AICommentsProvider documentId={documentId}>{node}</AICommentsProvider>
++      ) : (
++        <DocumentCommentsProvider
++          documentId={documentId}
++          paneRef={contentWrapperRef}
++          panelAvailable={showRightPanel}
++        >
++          {node}
++        </DocumentCommentsProvider>
++      )}
+     </PageScrollContainerContext>
+   );
 +  const commentsPanel = aiComments ? (
 +    <AICommentsPanel paneRef={contentWrapperRef} />
 +  ) : (
 +    <DocumentCommentsPanel />
-   );
++  );
  
    if (fullWidthHeader) {
-@@ -455,7 +471,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+     return withComments(
+@@ -484,7 +501,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
          {headerSlot}
          <Flexbox horizontal flex={1} style={{ minHeight: 0 }} width={'100%'}>
            {editorPane}
@@ -1938,7 +1941,7 @@ index 13073813ed..265672b8e4 100644
            {showRightPanel && <RightPanel />}
          </Flexbox>
        </Flexbox>,
-@@ -470,7 +486,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -499,7 +516,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
        width={'100%'}
      >
        {editorPane}
