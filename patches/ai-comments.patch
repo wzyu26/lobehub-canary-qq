@@ -104,7 +104,7 @@ index 096f5a7fd6..0d67fa0514 100644
    documentLike: documentLikeRouter,
    exporter: exporterRouter,
 diff --git a/locales/en-US/file.json b/locales/en-US/file.json
-index c3f36f2cb8..58ceca44b3 100644
+index d1669d6a33..614aa2fe0e 100644
 --- a/locales/en-US/file.json
 +++ b/locales/en-US/file.json
 @@ -432,6 +432,25 @@
@@ -134,7 +134,7 @@ index c3f36f2cb8..58ceca44b3 100644
    "pageEditor.autoSaveMessage": "Your page is saved automatically. No need to save manually.",
    "pageEditor.chooseIcon": "Choose icon",
 diff --git a/locales/zh-CN/file.json b/locales/zh-CN/file.json
-index ccb3e031ea..50f46a1c9c 100644
+index b3fd6e0bf6..60a849f36e 100644
 --- a/locales/zh-CN/file.json
 +++ b/locales/zh-CN/file.json
 @@ -432,6 +432,25 @@
@@ -379,7 +379,7 @@ index 0000000000..1136ff3767
 +export type DocumentAiCommentItem = typeof documentAiComments.$inferSelect;
 +export type NewDocumentAiComment = typeof documentAiComments.$inferInsert;
 diff --git a/packages/locales/src/default/file.ts b/packages/locales/src/default/file.ts
-index 9982962fb6..3ff3ac1414 100644
+index 9478e6e010..79f3c820d2 100644
 --- a/packages/locales/src/default/file.ts
 +++ b/packages/locales/src/default/file.ts
 @@ -481,6 +481,27 @@ export default {
@@ -1866,7 +1866,7 @@ index edb612a1af..e86da6701c 100644
                  />
                )}
 diff --git a/src/features/PageEditor/PageEditor.tsx b/src/features/PageEditor/PageEditor.tsx
-index 9179d9311b..a8c12d6a4e 100644
+index 2e6ebbdaf8..f8dec3bfee 100644
 --- a/src/features/PageEditor/PageEditor.tsx
 +++ b/src/features/PageEditor/PageEditor.tsx
 @@ -5,6 +5,7 @@ import { cssVar, Flexbox } from '@lobehub/ui';
@@ -1877,7 +1877,7 @@ index 9179d9311b..a8c12d6a4e 100644
  import PageEditorSkeleton from '@/components/Skeleton/PageEditor';
  import { PAGE_COLUMN_WIDTH } from '@/const/layoutTokens';
  import type { ComposerTarget } from '@/features/Conversation/types';
-@@ -17,6 +18,8 @@ import { pageActions } from '@/store/page';
+@@ -16,6 +17,8 @@ import { pageActions } from '@/store/page';
  import { isMobileSurface } from '@/utils/mobileSurface';
  import { StyleSheet } from '@/utils/styles';
  
@@ -1886,7 +1886,7 @@ index 9179d9311b..a8c12d6a4e 100644
  import { focusEditorAtBlankPoint } from './blankAreaClick';
  import CollabBlockedBanner from './collab/CollabBlockedBanner';
  import { useLoroCollab } from './collab/loroCollab';
-@@ -169,6 +172,8 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -175,6 +178,8 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
    const { askCopilotTarget, header, fullWidthHeader, rightPanel } = props;
    const showRightPanel = rightPanel !== false;
    const mobile = isMobileSurface();
@@ -1895,7 +1895,7 @@ index 9179d9311b..a8c12d6a4e 100644
    const editable = usePageEditable();
    const editor = usePageEditorStore((s) => s.editor);
    const documentId = usePageEditorStore((s) => s.documentId);
-@@ -466,17 +471,29 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -488,19 +493,31 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
    // Comment state is hosted above every surface that reads it: the header's
    // toggle, the list below the body and the panel beside it share one set of
    // caches, and the panel's cards follow the body pane's scroll.
@@ -1903,26 +1903,28 @@ index 9179d9311b..a8c12d6a4e 100644
 +  // A page outside a Workspace has no human comments: its "Comment" action
 +  // asks the AI, and the answers are the comments (see `AIComments`).
    const withComments = (node: ReactNode) => (
-     <PageScrollContainerContext value={contentWrapperRef}>
--      <DocumentCommentsProvider
--        documentId={documentId}
--        paneRef={contentWrapperRef}
--        panelAvailable={showRightPanel}
--      >
--        {node}
--      </DocumentCommentsProvider>
-+      {aiComments ? (
-+        <AICommentsProvider documentId={documentId}>{node}</AICommentsProvider>
-+      ) : (
-+        <DocumentCommentsProvider
-+          documentId={documentId}
-+          paneRef={contentWrapperRef}
-+          panelAvailable={showRightPanel}
-+        >
-+          {node}
-+        </DocumentCommentsProvider>
-+      )}
-     </PageScrollContainerContext>
+     <PageFindContext value={isHtmlPage ? null : openFind}>
+       <PageScrollContainerContext value={contentWrapperRef}>
+-        <DocumentCommentsProvider
+-          documentId={documentId}
+-          paneRef={contentWrapperRef}
+-          panelAvailable={showRightPanel}
+-        >
+-          {node}
+-        </DocumentCommentsProvider>
++        {aiComments ? (
++          <AICommentsProvider documentId={documentId}>{node}</AICommentsProvider>
++        ) : (
++          <DocumentCommentsProvider
++            documentId={documentId}
++            paneRef={contentWrapperRef}
++            panelAvailable={showRightPanel}
++          >
++            {node}
++          </DocumentCommentsProvider>
++        )}
+       </PageScrollContainerContext>
+     </PageFindContext>
    );
 +  const commentsPanel = aiComments ? (
 +    <AICommentsPanel paneRef={contentWrapperRef} />
@@ -1932,7 +1934,7 @@ index 9179d9311b..a8c12d6a4e 100644
  
    if (fullWidthHeader) {
      return withComments(
-@@ -484,7 +501,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -508,7 +525,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
          {headerSlot}
          <Flexbox horizontal flex={1} style={{ minHeight: 0 }} width={'100%'}>
            {editorPane}
@@ -1941,7 +1943,7 @@ index 9179d9311b..a8c12d6a4e 100644
            {showRightPanel && <RightPanel />}
          </Flexbox>
        </Flexbox>,
-@@ -499,7 +516,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
+@@ -523,7 +540,7 @@ const PageEditorCanvas = memo<PageEditorCanvasProps>((props) => {
        width={'100%'}
      >
        {editorPane}

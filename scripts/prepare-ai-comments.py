@@ -13,7 +13,7 @@ patch = root / 'patches/ai-comments.patch'
 digest = hashlib.sha256(patch.read_bytes()).hexdigest()
 # The upstream commit the patch was cut against. Its blobs let a nearby upstream edit merge
 # three-way instead of stopping the build; a real conflict still fails here.
-BASE = '6062724d864770831e4483dfe8bbf34b7bc3a37b'
+BASE = 'b216a2e9ff8461a83f6a3e9ddd2563af13409db7'
 subprocess.run(['git', '-C', str(source), 'fetch', '--depth', '1', 'origin', BASE], check=True)
 subprocess.run(['git', '-C', str(source), 'apply', '--3way', str(patch)], check=True)
 
