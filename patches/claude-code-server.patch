@@ -7900,10 +7900,10 @@ index 0000000000..0fdb5ed3d5
 +  })
 +  .strict();
 diff --git a/apps/server/src/router-hono/index.ts b/apps/server/src/router-hono/index.ts
-index 08998179da..80bd4476f0 100644
+index b90e368657..63073b7638 100644
 --- a/apps/server/src/router-hono/index.ts
 +++ b/apps/server/src/router-hono/index.ts
-@@ -7,6 +7,7 @@ import { honoExtensions } from '@/server/router-hono/extensions';
+@@ -8,6 +8,7 @@ import { forwardToGoApi } from '../services/goApi/forward';
  import { requestScope } from '../utils/requestScope';
  import acceptanceReview from './acceptance-review';
  import agent from './agent';
@@ -7911,7 +7911,7 @@ index 08998179da..80bd4476f0 100644
  import composio from './composio';
  import device from './device';
  import devtools from './devtools';
-@@ -47,6 +48,7 @@ export const routeTemplates = [
+@@ -48,6 +49,7 @@ export const routeTemplates = [
    '/internal/llm/[protocol]',
    '/api/agent-runtime/v1/[...route]',
    '/api/agent/[[...route]]',
@@ -7919,7 +7919,7 @@ index 08998179da..80bd4476f0 100644
    '/api/acceptance-review/[...route]',
    '/api/composio/[...route]',
    '/api/dev/[...route]',
-@@ -87,6 +89,7 @@ for (const { app: mounted, path } of honoExtensions.mounts) {
+@@ -89,6 +91,7 @@ for (const { app: mounted, path } of honoExtensions.mounts) {
  app.route('/api/agent-runtime/v1', goAgentRuntimeApi);
  app.all('/api/agent', (c) => agent.fetch(c.req.raw));
  app.all('/api/agent/*', (c) => agent.fetch(c.req.raw));
@@ -14689,7 +14689,7 @@ index 6fb7c1d58e..3dd4dcdbd6 100644
          transition: 'pending',
        });
 diff --git a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.ts b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.ts
-index a4cc57d825..e6f4c5494f 100644
+index a248f2e0ee..29f2ee9a55 100644
 --- a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.ts
 +++ b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/index.ts
 @@ -164,6 +164,10 @@ export class HeterogeneousPersistenceHandler {
@@ -14837,7 +14837,7 @@ index 96c293dfef..15081074a8 100644
    await deps.messageModel.updatePluginState(toolMsgId, {
      [HETEROGENEOUS_INTERVENTION_STATE_KEY]: durableState,
 diff --git a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/stateSync.ts b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/stateSync.ts
-index f7bf9c634c..2bfaef0f07 100644
+index b50d1433e2..c8ff4f3593 100644
 --- a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/stateSync.ts
 +++ b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/stateSync.ts
 @@ -73,7 +73,8 @@ export async function loadOrCreateState(
@@ -14862,7 +14862,7 @@ index f7bf9c634c..2bfaef0f07 100644
      // Two different fates were collapsed into one refusal here.
      //
      // A marker naming ANOTHER operation means a newer run owns the topic:
-@@ -202,12 +206,16 @@ export async function loadOrCreateState(
+@@ -207,12 +211,16 @@ export async function loadOrCreateState(
      // A sub-agent run in an isolation thread is only in the topic marker while
      // its parent's turn runs (never once a background child outlives it); its
      // seeded assistant message always sits in that thread.
@@ -14881,7 +14881,7 @@ index f7bf9c634c..2bfaef0f07 100644
    log(
      'created state for operation %s on topic %s msgId=%s tools=%d restored(content=%d tools=%d)',
      operationId,
-@@ -625,6 +633,11 @@ export async function syncAssistantPointerForAdvancedStep(
+@@ -630,6 +638,11 @@ export async function syncAssistantPointerForAdvancedStep(
    state: OperationState,
    refreshSpine = true,
  ): Promise<string | undefined> {
@@ -14894,10 +14894,10 @@ index f7bf9c634c..2bfaef0f07 100644
    const marker = topic?.metadata?.runningOperation;
    const running =
 diff --git a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/types.ts b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/types.ts
-index ae41a77f61..2edfb7b69c 100644
+index 91e82f713a..b02fee8a77 100644
 --- a/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/types.ts
 +++ b/apps/server/src/services/heterogeneousAgent/HeterogeneousPersistenceHandler/types.ts
-@@ -76,6 +76,9 @@ export interface OperationState {
+@@ -85,6 +85,9 @@ export interface OperationState {
  }
  
  export interface HeterogeneousPersistenceHandlerDeps {
@@ -14907,7 +14907,7 @@ index ae41a77f61..2edfb7b69c 100644
    /**
     * Liveness probe against the operation row, used only when the topic has lost
     * its `runningOperation` marker: it answers whether this operation is still
-@@ -85,6 +88,10 @@ export interface HeterogeneousPersistenceHandlerDeps {
+@@ -94,6 +97,10 @@ export interface HeterogeneousPersistenceHandlerDeps {
     */
    isOperationLiveOnTopic?: (operationId: string, topicId: string) => Promise<boolean>;
    messageModel: MessageModel;
@@ -15077,7 +15077,7 @@ index 3a0bfcb622..b27756e727 100644
    id uuid [pk, not null, default: `gen_random_uuid()`]
    user_connector_id uuid [not null]
 diff --git a/locales/en-US/chat.json b/locales/en-US/chat.json
-index 329ff9087e..0eccc3acdc 100644
+index 01ab5b7e12..5eed204243 100644
 --- a/locales/en-US/chat.json
 +++ b/locales/en-US/chat.json
 @@ -232,6 +232,63 @@
@@ -15157,7 +15157,7 @@ index b8fd883423..f5e8f52da0 100644
    "cohere.description": "Cohere delivers cutting-edge multilingual models, advanced retrieval, and AI workspaces for modern enterprises—all in one secure platform.",
    "cometapi.description": "CometAPI provides access to frontier models from OpenAI, Anthropic, Google, and more, letting users choose the best model and pricing for diverse use cases.",
 diff --git a/locales/zh-CN/chat.json b/locales/zh-CN/chat.json
-index b6d6547ca1..c8bc7cb2da 100644
+index 1de38ebfa2..c4f7314b75 100644
 --- a/locales/zh-CN/chat.json
 +++ b/locales/zh-CN/chat.json
 @@ -232,6 +232,63 @@
@@ -15352,7 +15352,7 @@ index cfc64965fe..b2853cf083 100644
      state: AgentState,
    ): Promise<[ChatToolPayload[], ChatToolPayload[]]> {
 diff --git a/packages/agent-runtime/src/types/state.ts b/packages/agent-runtime/src/types/state.ts
-index 48b41cf065..026de01c06 100644
+index fc63db2ce5..e96f900147 100644
 --- a/packages/agent-runtime/src/types/state.ts
 +++ b/packages/agent-runtime/src/types/state.ts
 @@ -18,6 +18,7 @@ import type {
@@ -19455,7 +19455,7 @@ index f991f450d4..58a45d2d50 100644
  };
  
 diff --git a/packages/locales/src/default/chat.ts b/packages/locales/src/default/chat.ts
-index 48229b2f44..63878c327f 100644
+index 2d56bb3329..5e10153f78 100644
 --- a/packages/locales/src/default/chat.ts
 +++ b/packages/locales/src/default/chat.ts
 @@ -26,6 +26,90 @@ export default {
@@ -20085,12 +20085,12 @@ index 0000000000..be8af1c938
 +
 +export const POST = (request: Request) => app.fetch(request);
 diff --git a/src/features/AgentProfileCard/AgentProfilePopup.tsx b/src/features/AgentProfileCard/AgentProfilePopup.tsx
-index 23223e1642..11c52d62a3 100644
+index 4fa1a53c07..00cf24c0ec 100644
 --- a/src/features/AgentProfileCard/AgentProfilePopup.tsx
 +++ b/src/features/AgentProfileCard/AgentProfilePopup.tsx
-@@ -203,6 +203,7 @@ const AgentProfilePopup = memo<AgentProfilePopupProps>(
-           <Flexbox className={styles.section} gap={4}>
-             <div className={styles.sectionTitle}>{t('groupSidebar.agentProfile.model')}</div>
+@@ -199,6 +199,7 @@ const AgentProfilePopup = memo<AgentProfilePopupProps>(
+           <Flexbox className={stylex.props(styles.section).className} gap={4}>
+             <div {...stylex.props(styles.sectionTitle)}>{t('groupSidebar.agentProfile.model')}</div>
              <ModelSelect
 +              includeAssistantBackends
                loading={loading}
@@ -21182,25 +21182,25 @@ index 0000000000..2c8abf65ce
 +  };
 +};
 diff --git a/src/features/DeviceManager/AgentRuntimes/index.tsx b/src/features/DeviceManager/AgentRuntimes/index.tsx
-index 502aea13f3..4fb6fd81d2 100644
+index a89388cc22..d18b73d9ff 100644
 --- a/src/features/DeviceManager/AgentRuntimes/index.tsx
 +++ b/src/features/DeviceManager/AgentRuntimes/index.tsx
-@@ -10,6 +10,7 @@ import { useClientDataSWR } from '@/libs/swr';
+@@ -12,6 +12,7 @@ import { useClientDataSWR } from '@/libs/swr';
  import { deviceService } from '@/services/device';
  
  import FieldLabel from '../FieldLabel';
 +import AntigravityLogin from './AntigravityLogin';
  import { partitionScan } from './partitionScan';
  
- const styles = createStaticStyles(({ css }) => ({
-@@ -82,27 +83,29 @@ const AgentRuntimes = ({ device }: { device: DeviceListItem }) => {
+ const styles = stylex.create({
+@@ -85,27 +86,29 @@ const AgentRuntimes = ({ device }: { device: DeviceListItem }) => {
          </Text>
        ) : (
          installed.map(({ provider, updatable, version }) => (
 -          <Flexbox
 -            horizontal
 -            align={'center'}
--            className={styles.row}
+-            className={stylex.props(styles.row).className}
 -            gap={10}
 -            key={provider.type}
 -            wrap={'wrap'}
@@ -21222,7 +21222,7 @@ index 502aea13f3..4fb6fd81d2 100644
 +            <Flexbox
 +              horizontal
 +              align={'center'}
-+              className={styles.row}
++              className={stylex.props(styles.row).className}
 +              gap={10}
 +              wrap={'wrap'}
 +            >
@@ -21289,18 +21289,18 @@ index ccd6c18d25..6ac376e19a 100644
            requiredAbilities={['functionCall']}
            value={target}
 diff --git a/src/features/ModelSelect/index.tsx b/src/features/ModelSelect/index.tsx
-index b02be6dbcd..b126a94a91 100644
+index 0ab068f47a..33da909de1 100644
 --- a/src/features/ModelSelect/index.tsx
 +++ b/src/features/ModelSelect/index.tsx
-@@ -19,6 +19,7 @@ import { useBusinessModelListGuard } from '@/business/client/hooks/useBusinessMo
+@@ -22,6 +22,7 @@ import { useBusinessModelListGuard } from '@/business/client/hooks/useBusinessMo
  import { ModelIcon } from '@/components/LobeIcons';
  import { ModelItemRender, ProviderItemRender, TAG_CLASSNAME } from '@/components/ModelSelect';
  import { ICON_SIZE } from '@/const/iconSize';
 +import { useClaudeCodeModels } from '@/hooks/useClaudeCodeModels';
  import { aiProviderSelectors, useAiInfraStore } from '@/store/aiInfra';
- import { densityVars } from '@/styles/densityVars';
+ import { sx } from '@/styles/sx';
  import { type EnabledProviderWithModels } from '@/types/aiProvider';
-@@ -107,6 +108,13 @@ interface ModelSelectProps extends Pick<
+@@ -106,6 +107,13 @@ interface ModelSelectProps extends Pick<
    | 'variant'
  > {
    defaultValue?: { model: string; provider?: string };
@@ -21314,7 +21314,7 @@ index b02be6dbcd..b126a94a91 100644
    initialWidth?: boolean;
    modelType?: 'asr' | 'chat' | 'embedding';
    onChange?: (props: { model: string; provider: string }) => void;
-@@ -137,19 +145,24 @@ const ModelSelect = memo<ModelSelectProps>(
+@@ -136,19 +144,24 @@ const ModelSelect = memo<ModelSelectProps>(
      style,
      variant,
      initialWidth = false,
@@ -22984,10 +22984,10 @@ index d4b462d36f..b628ef87ec 100644
    });
    return { heterogeneousProvider, runtimeType };
 diff --git a/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts b/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts
-index 59efcb38c8..3e1ecfd24b 100644
+index 0d6fe4d232..2ce954f9ba 100644
 --- a/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts
 +++ b/src/store/chat/slices/agentRun/actions/entries/conversationLifecycle/index.ts
-@@ -372,10 +372,12 @@ export class ConversationLifecycleActionImpl {
+@@ -377,10 +377,12 @@ export class ConversationLifecycleActionImpl {
        return {
          ...resolveComposerRuntime({
            agencyConfig,
